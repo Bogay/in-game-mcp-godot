@@ -11,7 +11,9 @@ cleanup() {
 trap cleanup EXIT
 
 echo "Starting Godot server in headless mode..."
-if command -v godot &> /dev/null; then
+if [ -x ./bin/godot ]; then
+    ./bin/godot --headless --path . res://addons/mcp_server/examples/conformance_test_runner.tscn > godot_test_run.log 2>&1 &
+elif command -v godot &> /dev/null; then
     godot --headless --path . res://addons/mcp_server/examples/conformance_test_runner.tscn > godot_test_run.log 2>&1 &
 elif command -v flatpak &> /dev/null && flatpak list | grep -q org.godotengine.Godot; then
     flatpak run org.godotengine.Godot --headless --path . res://addons/mcp_server/examples/conformance_test_runner.tscn > godot_test_run.log 2>&1 &

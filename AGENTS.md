@@ -92,6 +92,7 @@ Implementations must be organized precisely under the following structure inside
 ```text
 res://
 ├── run_conformance_tests.sh         # Headless conformance test runner bash script
+├── bin/                             # Optional repo-local Godot binary (git-ignored, tried first by the test runner)
 └── addons/
     └── mcp_server/
         ├── plugin.cfg               # Editor plugin descriptor

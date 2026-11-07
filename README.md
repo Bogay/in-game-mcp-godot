@@ -26,6 +26,7 @@ The workspace includes the automated test script and the plugin code located und
 ```text
 res://
 ├── run_conformance_tests.sh         # Headless script for conformance testing
+├── bin/                             # Optional repo-local Godot binary (git-ignored)
 └── addons/mcp_server/
     ├── plugin.cfg                   # Editor plugin descriptor
     ├── mcp_plugin.gd                # Editor plugin registration script
@@ -284,6 +285,21 @@ Ensure that all tools adhere strictly to the JSON Schema specification using the
 ```
 
 The script will launch Godot in headless mode, trigger `conformance_mode` to load mockup entities, and execute the official `@modelcontextprotocol/conformance` test suite.
+
+The script looks for Godot in this order:
+
+1. `./bin/godot` (repo-local binary)
+2. `godot` on `PATH`
+3. The `org.godotengine.Godot` flatpak
+
+To use a repo-local binary (for example, inside a sandbox that cannot run flatpak), download the official Linux build into `bin/`:
+
+```bash
+mkdir -p bin
+# Unzip Godot_v4.x-stable_linux.x86_64.zip from https://godotengine.org/download, then:
+mv Godot_v4.x-stable_linux.x86_64 bin/godot
+touch bin/._sc_ bin/.gdignore   # self-contained editor data; keep Godot from importing bin/
+```
 
 ---
 
