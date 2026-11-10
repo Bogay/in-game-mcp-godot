@@ -68,6 +68,7 @@ var reward_choices: Array = []
 var rng := RandomNumberGenerator.new()
 var registered_phase_tools: Array = []
 var mold_skin = null # Duck-typed; see mold_skins/card_battle_mold_skin.gd
+var shown_cards_key: String = ""
 
 # --- UI Controls ---
 var enemy_label: RichTextLabel
@@ -737,10 +738,14 @@ func _refresh_ui() -> void:
     player_label.text = "[font_size=20][color=#f5c46b]You[/color][/font_size]   HP %d/%d   Shield %d   Energy %d/%d   Draw %d   Discard %d   Deck %d" % [
         player_hp, PLAYER_MAX_HP, player_shield, energy, MAX_ENERGY, draw_pile.size(), discard_pile.size(), deck.size()]
 
-    # Detach before freeing: the old cards leave the tree (and release their Mold
-    # resources) before the new cards are created, not at the end of the frame.
+    # Rebuild the cards only when what they show changes. Mold builds a control's
+    # mesh on its first frame, so rebuilding on every refresh (e.g. each time an
+    # AI polls cards_get_state) can replace cards before they are ever drawn.
+    var cards_key = "%s|%s|%d|%s" % [phase, hand, energy, reward_choices]
+    if cards_key == shown_cards_key:
+        return
+    shown_cards_key = cards_key
     for child in hand_box.get_children() + action_box.get_children():
-        child.get_parent().remove_child(child)
         child.queue_free()
 
     match phase:
@@ -819,4 +824,5 @@ func _on_mcp_tool_called(tool_name: String, arguments: Dictionary, response: Dic
         shown_args.erase("_meta")
         var status = "Error" if response.get("isError", false) else "OK"
         _log_message("AI Call: %s %s -> %s" % [tool_name, JSON.stringify(shown_args), status])
-        call_deferred("_refresh_ui")
+        if tool_name != "cards_get_state": # Read-only; nothing to redraw.
+            call_deferred("_refresh_ui")
