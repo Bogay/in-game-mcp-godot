@@ -89,7 +89,12 @@ func register_function(tool_name: String, desc: String, schema: Dictionary, targ
         push_error("[MCP Tool Registry] Function registration failed. Tool name '%s' must match '^[a-zA-Z0-9_-]{1,64}$'." % tool_name)
         return
     var dynamic_tool = DynamicMCPTool.new(tool_name, desc, schema, target, metadata)
+    var replacing = available_tools.has(tool_name)
     available_tools[tool_name] = dynamic_tool
+    if replacing:
+        # Rebuild so the old manifest is not listed twice under the same name.
+        _rebuild_manifests()
+        return
     cached_manifests.append(dynamic_tool.to_manifest())
     tools_changed.emit()
 
