@@ -11,6 +11,18 @@ extends Control
 const MoldSkins = preload("res://addons/mcp_server/examples/mold_skins/mold_skins.gd")
 const MOLD_SKIN_PATH = "res://addons/mcp_server/examples/mold_skins/visual_novel_mold_skin.gd"
 
+# --- Story Events ---
+# Emitted while the story rules resolve, so a presentation layer (such as the
+# Mold skin) can animate each step. They fire before the UI redraws from state
+# in _refresh_ui(); the plain UI does not use them.
+# how is "choice", "jump" or "reset". choice_index is -1 unless how is "choice".
+signal scene_changed(from_id: String, to_id: String, how: String, choice_index: int)
+signal ending_reached(node_id: String)
+signal flag_set(flag: String)
+signal node_written(node_id: String, is_new: bool)
+signal choice_added(node_id: String, choice_index: int)
+signal character_added(char_id: String)
+
 const START_NODE = "start"
 const MAX_NODES = 60 # Caps the resource list so it cannot flood the client context.
 const MAX_CHOICES = 4
@@ -53,15 +65,28 @@ var history: Array = []
 var id_regex := RegEx.new()
 
 # --- UI Controls ---
+const PORTRAIT_SIZE = Vector2(160, 200)
+const CHOICE_MIN_HEIGHT = 42.0
+const CHOICE_PADDING = Vector2(14, 10) # Inside each choice view: x left/right, y top/bottom.
+const AI_COLOR = Color(0.72, 0.64, 0.95)
+const DIM_TEXT = Color(0.6, 0.62, 0.68)
+
 var portrait: ColorRect
 var portrait_letter: Label
+var dialogue_box: PanelContainer
 var speaker_label: Label
+var author_tag: Label
 var text_label: RichTextLabel
-var choice_box: VBoxContainer
-var stats_label: Label
+var choice_box: VBoxContainer # Choice slots; see _make_choice_slot().
+var end_row: HBoxContainer
+var end_label: Label
+var restart_button: Button
+var scene_value: Label
+var nodes_value: Label
+var flag_chips: HFlowContainer # Chips; see _sync_chips().
+var missing_chips: HFlowContainer
 var log_text: RichTextLabel
 var shown_id: String = ""
-var dialogue_box: PanelContainer
 var mold_skin = null # Duck-typed; see mold_skins/visual_novel_mold_skin.gd
 
 func _ready() -> void:
@@ -70,7 +95,7 @@ func _ready() -> void:
     mold_skin = MoldSkins.create_skin(MOLD_SKIN_PATH)
     _setup_ui()
     if mold_skin:
-        mold_skin.setup(self, dialogue_box)
+        mold_skin.setup(self)
     MCPServer.tool_called.connect(_on_mcp_tool_called)
     _register_mcp_capabilities()
     _log_message("System: Story ready with %d nodes. Ask the AI to write the missing scenes." % nodes.size())
@@ -137,10 +162,15 @@ func _choose(choice_index: int) -> String:
     var reason = _choice_status(choice)
     if reason != "":
         return "That choice is not available: %s." % reason
-    if choice.has("set_flag"):
-        flags[choice["set_flag"]] = true
+    var from_id = current_id
     history.append(current_id)
     current_id = choice["next"]
+    scene_changed.emit(from_id, current_id, "choice", choice_index)
+    if choice.has("set_flag") and not flags.get(choice["set_flag"], false):
+        flags[choice["set_flag"]] = true
+        flag_set.emit(choice["set_flag"])
+    if nodes[current_id]["choices"].is_empty():
+        ending_reached.emit(current_id)
     _log_message("Story: -> %s" % current_id)
     return ""
 
@@ -152,7 +182,11 @@ func _jump(node_id: String, reset: bool) -> String:
         history.clear()
     else:
         history.append(current_id)
+    var from_id = current_id
     current_id = node_id
+    scene_changed.emit(from_id, current_id, "reset" if reset else "jump", -1)
+    if nodes[current_id]["choices"].is_empty():
+        ending_reached.emit(current_id)
     _log_message("Story: jumped to %s%s" % [node_id, " (reset)" if reset else ""])
     return ""
 
@@ -410,6 +444,7 @@ func _on_write_node(args: Dictionary) -> Dictionary:
         choices.append(_clean_choice(choice))
 
     nodes[node_id] = { "speaker": speaker, "text": text, "choices": choices, "author": "ai" }
+    node_written.emit(node_id, existing.is_empty())
     if existing.is_empty():
         # A new resource: the client gets notifications/resources/list_changed.
         call_deferred("_register_node_resource", node_id)
@@ -436,6 +471,7 @@ func _on_add_choice(args: Dictionary) -> Dictionary:
     if error != "":
         return _error(error)
     choices.append(_clean_choice(args))
+    choice_added.emit(node_id, choices.size() - 1)
     _log_message("Story: AI added choice '%s' to '%s'." % [args["text"], node_id])
     call_deferred("_refresh_ui")
     return _ok(_node_view(node_id))
@@ -450,6 +486,7 @@ func _on_add_character(args: Dictionary) -> Dictionary:
     if not Color.html_is_valid(color):
         return _error("color must be a hex color like #a0d070.")
     characters[char_id] = { "name": str(args.get("name", char_id)), "color": color }
+    character_added.emit(char_id)
     _log_message("Story: AI added character '%s'." % char_id)
     return _ok(characters[char_id])
 
@@ -496,13 +533,19 @@ func _setup_ui() -> void:
     story_title.add_theme_color_override("font_color", Color(0.95, 0.76, 0.31))
     stage.add_child(story_title)
 
-    # Portrait: a colored card with the speaker's initial.
-    var portrait_row = CenterContainer.new()
+    # Portrait: a colored card with the speaker's initial. It stands on the
+    # dialogue box and shrinks when a long scene needs the room.
+    var portrait_row = Control.new()
     portrait_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    portrait_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
     stage.add_child(portrait_row)
     portrait = ColorRect.new()
-    portrait.custom_minimum_size = Vector2(160, 200)
+    portrait.size = PORTRAIT_SIZE
     portrait_row.add_child(portrait)
+    portrait_row.resized.connect(func():
+        var fit = clampf(portrait_row.size.y / PORTRAIT_SIZE.y, 0.3, 1.0)
+        portrait.scale = Vector2.ONE * fit
+        portrait.position = Vector2((portrait_row.size.x - PORTRAIT_SIZE.x * fit) * 0.5, portrait_row.size.y - PORTRAIT_SIZE.y * fit))
     portrait_letter = Label.new()
     portrait_letter.set_anchors_preset(Control.PRESET_FULL_RECT)
     portrait_letter.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -511,25 +554,34 @@ func _setup_ui() -> void:
     portrait_letter.add_theme_color_override("font_color", Color(0.07, 0.1, 0.16))
     portrait.add_child(portrait_letter)
 
-    # Dialogue box
-    var box = PanelContainer.new()
+    # Dialogue box: header (speaker, author tag), text, then choices or the end row.
+    dialogue_box = PanelContainer.new()
     var box_style = StyleBoxFlat.new()
     box_style.bg_color = Color(0.03, 0.05, 0.09, 0.92)
     box_style.border_color = Color(0.3, 0.38, 0.5)
     box_style.set_border_width_all(1)
     box_style.set_corner_radius_all(10)
     box_style.set_content_margin_all(16)
-    box.add_theme_stylebox_override("panel", box_style)
-    stage.add_child(box)
-    dialogue_box = box
+    dialogue_box.add_theme_stylebox_override("panel", box_style)
+    stage.add_child(dialogue_box)
 
     var box_content = VBoxContainer.new()
     box_content.add_theme_constant_override("separation", 8)
-    box.add_child(box_content)
+    dialogue_box.add_child(box_content)
 
+    var header = HBoxContainer.new()
+    box_content.add_child(header)
     speaker_label = Label.new()
     speaker_label.add_theme_font_size_override("font_size", 20)
-    box_content.add_child(speaker_label)
+    speaker_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    header.add_child(speaker_label)
+    author_tag = Label.new()
+    author_tag.text = "written by AI"
+    author_tag.add_theme_font_size_override("font_size", 13)
+    author_tag.add_theme_color_override("font_color", AI_COLOR)
+    author_tag.size_flags_horizontal = Control.SIZE_SHRINK_END | Control.SIZE_EXPAND
+    author_tag.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+    header.add_child(author_tag)
 
     text_label = RichTextLabel.new()
     text_label.fit_content = true
@@ -540,6 +592,21 @@ func _setup_ui() -> void:
     choice_box = VBoxContainer.new()
     choice_box.add_theme_constant_override("separation", 6)
     box_content.add_child(choice_box)
+
+    # Shown instead of the choices at an ending. Built once; _refresh_ui() shows it.
+    end_row = HBoxContainer.new()
+    end_row.add_theme_constant_override("separation", 16)
+    box_content.add_child(end_row)
+    end_label = Label.new()
+    end_label.text = "~ The End ~"
+    end_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+    end_label.add_theme_font_size_override("font_size", 20)
+    end_label.add_theme_color_override("font_color", Color(0.95, 0.76, 0.31))
+    end_row.add_child(end_label)
+    restart_button = Button.new()
+    restart_button.text = "Read again from the start"
+    restart_button.pressed.connect(func(): _human_action(_jump(START_NODE, true)))
+    end_row.add_child(restart_button)
 
     # Sidebar: MCP view of the story
     var sidebar_bg = PanelContainer.new()
@@ -560,10 +627,24 @@ func _setup_ui() -> void:
     title.add_theme_color_override("font_color", Color(0.95, 0.76, 0.31))
     sidebar.add_child(title)
 
-    stats_label = Label.new()
-    stats_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-    stats_label.add_theme_color_override("font_color", Color(0.56, 0.82, 0.62))
-    sidebar.add_child(stats_label)
+    # Story stats: one name and one value node per row.
+    var stats = GridContainer.new()
+    stats.columns = 2
+    stats.add_theme_constant_override("h_separation", 10)
+    stats.add_theme_constant_override("v_separation", 6)
+    sidebar.add_child(stats)
+    scene_value = _add_stat(stats, "Scene", Label.new())
+    nodes_value = _add_stat(stats, "Nodes", Label.new())
+    flag_chips = _add_stat(stats, "Flags", HFlowContainer.new())
+    missing_chips = _add_stat(stats, "Not written", HFlowContainer.new())
+    for flow in [flag_chips, missing_chips]:
+        flow.add_theme_constant_override("h_separation", 6)
+        flow.add_theme_constant_override("v_separation", 4)
+        var none = Label.new()
+        none.name = "None"
+        none.text = "none"
+        none.add_theme_color_override("font_color", DIM_TEXT)
+        flow.add_child(none)
 
     log_text = RichTextLabel.new()
     log_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -572,6 +653,17 @@ func _setup_ui() -> void:
     sidebar.add_child(log_text)
     if mold_skin:
         sidebar.add_child(MoldSkins.make_credit_label())
+
+func _add_stat(grid: GridContainer, stat_name: String, value: Control) -> Control:
+    var name_label = Label.new()
+    name_label.text = stat_name
+    name_label.add_theme_color_override("font_color", DIM_TEXT)
+    grid.add_child(name_label)
+    value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    if value is Label:
+        value.add_theme_color_override("font_color", Color(0.56, 0.82, 0.62))
+    grid.add_child(value)
+    return value
 
 func _refresh_ui() -> void:
     if text_label == null:
@@ -582,54 +674,193 @@ func _refresh_ui() -> void:
 
     portrait.visible = speaker["name"] != ""
     portrait_letter.text = speaker["name"].substr(0, 1)
-    if mold_skin:
-        mold_skin.show_speaker(node["speaker"], speaker)
-        # The lighthouse lamp comes back on when a branch reaches an ending.
-        mold_skin.set_lamp_lit(node["choices"].is_empty())
-    else:
-        portrait.color = color
+    portrait.color = color
     # Narration has no speaker: hide the name line instead of showing a placeholder.
     speaker_label.visible = speaker["name"] != ""
     speaker_label.text = speaker["name"]
     speaker_label.add_theme_color_override("font_color", color)
+    author_tag.visible = node["author"] == "ai"
     text_label.text = node["text"]
+    if mold_skin:
+        # After the plain styling, so the skin can restyle the portrait and name.
+        mold_skin.update_scene(current_id, node, speaker)
 
     # Typewriter effect only when the scene changes, not on every refresh.
     if shown_id != current_id:
         shown_id = current_id
+        var duration = 0.02 * node["text"].length()
         text_label.visible_ratio = 0.0
-        create_tween().tween_property(text_label, "visible_ratio", 1.0, 0.02 * node["text"].length())
+        if mold_skin:
+            mold_skin.reveal_text(text_label, duration)
+        else:
+            create_tween().tween_property(text_label, "visible_ratio", 1.0, duration)
 
-    for child in choice_box.get_children():
-        child.queue_free()
     var choices: Array = node["choices"]
-    if choices.is_empty():
-        var end_label = Label.new()
-        end_label.text = "~ The End ~"
-        end_label.add_theme_color_override("font_color", Color(0.95, 0.76, 0.31))
-        choice_box.add_child(end_label)
-        var restart = Button.new()
-        restart.text = "Read again from the start"
-        restart.pressed.connect(func(): _human_action(_jump(START_NODE, true)))
-        choice_box.add_child(restart)
-    for i in choices.size():
-        var btn = Button.new()
-        var reason = _choice_status(choices[i])
-        btn.text = choices[i]["text"] if reason == "" else "%s  (%s)" % [choices[i]["text"], reason]
-        btn.disabled = reason != ""
-        btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-        btn.pressed.connect(func(): _human_action(_choose(i)))
-        choice_box.add_child(btn)
+    end_row.visible = choices.is_empty()
+    _sync_choice_slots(choices)
 
     var ai_count = 0
     for node_id in nodes:
         if nodes[node_id]["author"] == "ai":
             ai_count += 1
-    var missing = _missing_targets()
-    stats_label.text = "Scene: %s\nNodes: %d (AI-written: %d, max %d)\nFlags: %s\nNot written yet: %s" % [
-        current_id, nodes.size(), ai_count, MAX_NODES,
-        ", ".join(flags.keys()) if not flags.is_empty() else "none",
-        ", ".join(missing) if not missing.is_empty() else "none"]
+    scene_value.text = current_id
+    nodes_value.text = "%d of %d (%d by AI)" % [nodes.size(), MAX_NODES, ai_count]
+    _sync_chips(flag_chips, flags.keys(), "flag")
+    _sync_chips(missing_chips, _missing_targets(), "missing")
+
+# Keeps one slot per choice on screen, matched by scene, index, text and target,
+# so a choice's view lives as long as the choice is shown. Views that stay only
+# update their status (a target gets written, a flag gets set); views for a
+# scene the reader left are released.
+func _sync_choice_slots(choices: Array) -> void:
+    var keys = []
+    for i in choices.size():
+        keys.append("%s|%d|%s|%s" % [current_id, i, choices[i]["text"], choices[i]["next"]])
+    var kept = {}
+    for slot in choice_box.get_children():
+        if slot.get_meta("key") in keys:
+            kept[slot.get_meta("key")] = slot
+            continue
+        # Leave the tree now, so the order below matches the choices.
+        var view = slot.get_node_or_null("ChoiceView")
+        if view and mold_skin:
+            mold_skin.release_choice(view)
+        choice_box.remove_child(slot)
+        slot.queue_free()
+    for i in choices.size():
+        var reason = _choice_status(choices[i])
+        var slot: Control = kept.get(keys[i])
+        if slot == null:
+            slot = _make_choice_slot(choices[i], i, reason)
+            slot.set_meta("key", keys[i])
+            choice_box.add_child(slot)
+        else:
+            _set_choice_status(slot, choices[i], reason)
+        choice_box.move_child(slot, i)
+
+# A choice is a slot that the choice list positions, holding a free "ChoiceView"
+# button, so a skin can lift or slide the view without the container resetting
+# it. The view keeps each part in its own node:
+#   ChoiceView/Content/Number, ChoiceView/Content/Text,
+#   ChoiceView/Content/Status (why the choice cannot be taken; hidden when it can)
+# The slot's meta "scene" and "index" say which choice it shows.
+func _make_choice_slot(choice: Dictionary, index: int, reason: String) -> Control:
+    var slot = Control.new()
+    slot.custom_minimum_size = Vector2(0, CHOICE_MIN_HEIGHT)
+    slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    slot.set_meta("scene", current_id)
+    slot.set_meta("index", index)
+    var view = Button.new()
+    view.name = "ChoiceView"
+    view.set_anchors_preset(Control.PRESET_FULL_RECT)
+    view.pressed.connect(func(): _human_action(_choose(index)))
+    slot.add_child(view)
+    var content = HBoxContainer.new()
+    content.name = "Content"
+    content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    content.set_anchors_preset(Control.PRESET_FULL_RECT)
+    content.offset_left = CHOICE_PADDING.x
+    content.offset_right = -CHOICE_PADDING.x
+    content.add_theme_constant_override("separation", 10)
+    view.add_child(content)
+    var number = Label.new()
+    number.name = "Number"
+    number.text = "%d." % (index + 1)
+    number.custom_minimum_size = Vector2(22, 0)
+    number.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+    number.add_theme_color_override("font_color", DIM_TEXT)
+    content.add_child(number)
+    var text = Label.new()
+    text.name = "Text"
+    text.text = choice["text"]
+    text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+    text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+    content.add_child(text)
+    var status = Label.new()
+    status.name = "Status"
+    status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+    status.add_theme_font_size_override("font_size", 13)
+    status.add_theme_color_override("font_color", DIM_TEXT)
+    content.add_child(status)
+    _show_choice_status(view, reason)
+    slot.resized.connect(_fit_choice_slot.bind(slot))
+    if mold_skin:
+        mold_skin.decorate_choice(view, choice, reason)
+    return slot
+
+func _set_choice_status(slot: Control, choice: Dictionary, reason: String) -> void:
+    # The view is gone while a skin animates a chosen choice out.
+    var view = slot.get_node_or_null("ChoiceView")
+    if view == null or view.get_node("Content/Status").text == reason:
+        return
+    _show_choice_status(view, reason)
+    _fit_choice_slot(slot)
+    if mold_skin:
+        mold_skin.update_choice(view, choice, reason)
+
+func _show_choice_status(view: Button, reason: String) -> void:
+    var status: Label = view.get_node("Content/Status")
+    status.text = reason
+    status.visible = reason != ""
+    view.disabled = reason != ""
+    view.get_node("Content/Text").modulate.a = 1.0 if reason == "" else 0.55
+
+# Long choice text wraps; grow the slot so every line fits at its current width.
+func _fit_choice_slot(slot: Control) -> void:
+    var view = slot.get_node_or_null("ChoiceView")
+    if view == null or slot.size.x <= 0:
+        return
+    var text: Label = view.get_node("Content/Text")
+    var status: Label = view.get_node("Content/Status")
+    var width = slot.size.x - CHOICE_PADDING.x * 2 - 22 - 10
+    if status.visible:
+        width -= status.get_minimum_size().x + 10
+    var font_size = text.get_theme_font_size("font_size")
+    var lines = text.get_theme_font("font").get_multiline_string_size(text.text, HORIZONTAL_ALIGNMENT_LEFT, maxf(width, 40), font_size)
+    var height = maxf(CHOICE_MIN_HEIGHT, lines.y + CHOICE_PADDING.y * 2)
+    if not is_equal_approx(slot.custom_minimum_size.y, height):
+        slot.custom_minimum_size.y = height
+
+# Keeps one chip per name in `flow`, so a chip lives as long as its flag is set
+# or its node is missing. `kind` is "flag" or "missing". The "None" label shows
+# while there are no chips.
+func _sync_chips(flow: HFlowContainer, names: Array, kind: String) -> void:
+    var shown = []
+    for chip in flow.get_children():
+        if not chip.has_meta("chip"):
+            continue
+        if chip.get_meta("chip") in names:
+            shown.append(chip.get_meta("chip"))
+            continue
+        if mold_skin:
+            mold_skin.release_chip(chip, kind) # The skin takes the chip out and frees it.
+        else:
+            flow.remove_child(chip)
+            chip.queue_free()
+    for chip_name in names:
+        if chip_name in shown:
+            continue
+        var chip = _make_chip_label(chip_name)
+        chip.set_meta("chip", chip_name)
+        flow.add_child(chip)
+        if mold_skin:
+            mold_skin.decorate_chip(chip, kind)
+    flow.get_node("None").visible = names.is_empty()
+
+func _make_chip_label(text: String) -> Label:
+    var chip = Label.new()
+    chip.text = text
+    chip.add_theme_font_size_override("font_size", 13)
+    var style = StyleBoxFlat.new()
+    style.bg_color = Color(0.12, 0.14, 0.2)
+    style.set_corner_radius_all(9)
+    style.content_margin_left = 8
+    style.content_margin_right = 8
+    style.content_margin_top = 1
+    style.content_margin_bottom = 1
+    chip.add_theme_stylebox_override("normal", style)
+    return chip
 
 func _human_action(error: String) -> void:
     if error != "":
