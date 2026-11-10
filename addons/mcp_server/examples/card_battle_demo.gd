@@ -15,7 +15,8 @@ const MOLD_SKIN_PATH = "res://addons/mcp_server/examples/mold_skins/card_battle_
 # Emitted while the rules resolve, so a presentation layer (such as the Mold
 # skin) can animate each step. They fire before the UI redraws from state in
 # _refresh_ui(); the plain UI does not use them.
-signal card_played(card_id: String, hand_index: int)
+# card_uid identifies this copy of the card while it is in hand (see hand_uids).
+signal card_played(card_id: String, hand_index: int, card_uid: int)
 # target is "enemy" or "player". amount is the HP lost after shield; hp is what is left.
 # source is "card", "burn" or "attack".
 signal damage_dealt(target: String, amount: int, blocked: int, hp: int, source: String)
@@ -78,13 +79,15 @@ var deck: Array = [] # master deck (card ids), kept between fights
 var draw_pile: Array = []
 var discard_pile: Array = []
 var hand: Array = []
+var hand_uids: Array = [] # Internal: one uid per card in hand, so the UI can follow each copy.
+var next_card_uid: int = 0
 var encounter_index: int = 0
 var enemy: Dictionary = {}
 var reward_choices: Array = []
 var rng := RandomNumberGenerator.new()
 var registered_phase_tools: Array = []
 var mold_skin = null # Duck-typed; see mold_skins/card_battle_mold_skin.gd
-var shown_cards_key: String = ""
+var shown_reward_key: String = ""
 
 # --- UI Controls ---
 var enemy_label: RichTextLabel
@@ -146,7 +149,7 @@ func _start_encounter() -> void:
     draw_pile = deck.duplicate()
     _shuffle(draw_pile)
     discard_pile = []
-    hand = []
+    _clear_hand()
     turn = 0
     _log_message("Game: Fight %d/%d vs %s." % [encounter_index + 1, ENCOUNTERS.size(), enemy["name"]])
     fight_started.emit(enemy["name"], encounter_index + 1, ENCOUNTERS.size())
@@ -169,6 +172,12 @@ func _draw_cards(count: int) -> void:
         if draw_pile.is_empty():
             return
         hand.append(draw_pile.pop_back())
+        hand_uids.append(next_card_uid)
+        next_card_uid += 1
+
+func _clear_hand() -> void:
+    hand = []
+    hand_uids = []
 
 func _shuffle(pile: Array) -> void:
     # Use our own RNG so a run can be seeded later for reproducible AI tests.
@@ -200,8 +209,9 @@ func _play_card(hand_index: int, expected_id: String = "") -> String:
         return "Not enough energy for %s (cost %d, energy %d)." % [card["name"], card["cost"], energy]
 
     energy -= card["cost"]
-    card_played.emit(card_id, hand_index)
+    card_played.emit(card_id, hand_index, hand_uids[hand_index])
     hand.remove_at(hand_index)
+    hand_uids.remove_at(hand_index)
     discard_pile.append(card_id)
     for i in card.get("hits", 1):
         if card.has("damage"):
@@ -236,7 +246,7 @@ func _end_turn() -> String:
     if phase != "player_turn":
         return "You can only end the turn during your turn (phase is '%s')." % phase
     discard_pile.append_array(hand)
-    hand = []
+    _clear_hand()
 
     # Enemy turn: burn ticks first and ignores shield.
     if enemy["burn"] > 0:
@@ -281,7 +291,7 @@ func _end_turn() -> String:
 func _win_encounter() -> void:
     _log_message("Game: %s is defeated!" % enemy["name"])
     fight_ended.emit(enemy["name"], true)
-    hand = []
+    _clear_hand()
     encounter_index += 1
     if encounter_index >= ENCOUNTERS.size():
         result = "won"
@@ -831,31 +841,57 @@ func _refresh_ui() -> void:
     if mold_skin:
         mold_skin.update_energy(energy, MAX_ENERGY)
 
-    # Rebuild the cards only when what they show changes. Mold builds a control's
-    # mesh on its first frame, so rebuilding on every refresh (e.g. each time an
-    # AI polls cards_get_state) can replace cards before they are ever drawn.
-    var cards_key = "%s|%s|%d|%s" % [phase, hand, energy, reward_choices]
-    if cards_key == shown_cards_key:
-        return
-    shown_cards_key = cards_key
-    for slot in hand_box.get_children() + reward_row.get_children():
-        slot.queue_free()
+    _sync_hand_slots()
 
-    match phase:
-        "player_turn":
-            for i in hand.size():
-                var card: Dictionary = CARDS[hand[i]]
-                hand_box.add_child(_make_card_slot(card, card["cost"] <= energy, _on_human_play.bind(i)))
-        "reward":
-            for i in reward_choices.size():
-                reward_row.add_child(_make_card_slot(CARDS[reward_choices[i]], true, func(): _human_action(_choose_reward(i))))
+    # Reward cards are rebuilt only when the choices change. Mold builds a
+    # control's mesh on its first frame, so rebuilding on every refresh (e.g. each
+    # time an AI polls cards_get_state) can replace cards before they are drawn.
+    var reward_key = "%s|%s" % [phase, reward_choices]
+    if reward_key == shown_reward_key:
+        return
+    shown_reward_key = reward_key
+    for slot in reward_row.get_children():
+        slot.queue_free()
+    if phase == "reward":
+        for i in reward_choices.size():
+            reward_row.add_child(_make_card_slot(CARDS[reward_choices[i]], true, func(): _human_action(_choose_reward(i)), "reward"))
+
+# Keeps one slot per card in hand, matched by uid, so each card's view lives
+# exactly as long as the card is in hand. Cards that stay keep their view (only
+# playability updates), new cards get a new one, and cards that left are released.
+func _sync_hand_slots() -> void:
+    var wanted: Array = hand_uids if phase == "player_turn" else []
+    var kept = {}
+    for slot in hand_box.get_children():
+        var uid = slot.get_meta("uid")
+        if uid in wanted:
+            kept[uid] = slot
+        else:
+            # Leave the tree now, so the indices below match the hand.
+            var view = slot.get_node_or_null("CardView")
+            if view and mold_skin:
+                mold_skin.release_card(view)
+            hand_box.remove_child(slot)
+            slot.queue_free()
+    for i in wanted.size():
+        var card: Dictionary = CARDS[hand[i]]
+        var playable = card["cost"] <= energy
+        var slot: Control = kept.get(wanted[i])
+        if slot == null:
+            slot = _make_card_slot(card, playable, _on_human_play.bind(wanted[i]), "hand")
+            slot.set_meta("uid", wanted[i])
+            hand_box.add_child(slot)
+        else:
+            _set_card_playable(slot.get_node_or_null("CardView"), card, playable)
+        hand_box.move_child(slot, i)
 
 # A card is a fixed-size slot that the container positions, holding a free
 # "CardView" button, so a skin can lift, tilt or fly the view without the
 # container resetting it. The view keeps each part in its own node:
 #   CardView/Content/Header/Name, CardView/Content/Header/Cost,
 #   CardView/Content/Art (empty space for card art), CardView/Content/Rules
-func _make_card_slot(card: Dictionary, playable: bool, on_press: Callable) -> Control:
+# `where` is "hand" or "reward".
+func _make_card_slot(card: Dictionary, playable: bool, on_press: Callable, where: String) -> Control:
     var slot = Control.new()
     slot.custom_minimum_size = CARD_SIZE
     slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -865,8 +901,17 @@ func _make_card_slot(card: Dictionary, playable: bool, on_press: Callable) -> Co
     view.pressed.connect(on_press)
     slot.add_child(view)
     if mold_skin:
-        mold_skin.decorate_card(view, card, playable)
+        mold_skin.decorate_card(view, card, playable, where)
     return slot
+
+func _set_card_playable(view: Button, card: Dictionary, playable: bool) -> void:
+    # The view is gone while a skin flies a played card out.
+    if view == null or view.disabled == not playable:
+        return
+    view.disabled = not playable
+    view.get_node("Content").modulate.a = 1.0 if playable else 0.5
+    if mold_skin:
+        mold_skin.update_card(view, card, playable)
 
 func _make_card_view(card: Dictionary) -> Button:
     var view = Button.new()
@@ -921,8 +966,11 @@ func _make_card_label(node_name: String, text: String) -> Label:
     label.mouse_filter = Control.MOUSE_FILTER_IGNORE
     return label
 
-func _on_human_play(hand_index: int) -> void:
-    _human_action(_play_card(hand_index))
+# Bound to a card's uid: its hand index shifts as other cards are played.
+func _on_human_play(card_uid: int) -> void:
+    var hand_index = hand_uids.find(card_uid)
+    if hand_index >= 0:
+        _human_action(_play_card(hand_index))
 
 func _human_action(error: String) -> void:
     if error != "":

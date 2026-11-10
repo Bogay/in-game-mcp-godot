@@ -43,8 +43,7 @@ var bar_tweens: Array = []
 var shown_key: String = ""
 var shown_fight: Dictionary = {}
 var busy_until: float = 0.0
-var deal_pending: bool = false
-var flip_pending: bool = false
+var hand_positions: Dictionary = {} # Slot -> global position before the hand re-sorts.
 var entrance_pending: bool = false
 var float_count: int = 0
 var end_turn_face: Control
@@ -74,6 +73,8 @@ func setup(game: Control) -> void:
     _skin_button(demo.skip_button, Color(0.4, 0.37, 0.48), Color(0.95, 0.93, 0.98))
     _skin_reward_panel(demo.reward_panel, demo.reward_title)
     _skin_energy(demo.energy_label)
+    demo.hand_box.pre_sort_children.connect(_on_hand_presort)
+    demo.hand_box.sort_children.connect(_on_hand_sorted)
     demo.card_played.connect(_on_card_played)
     demo.damage_dealt.connect(_on_damage_dealt)
     demo.shield_gained.connect(_on_shield_gained)
@@ -108,12 +109,6 @@ func _loop(owner: Node, period: float, step: Callable) -> void:
 
 func _wave(t: float, phase := 0.0) -> float:
     return sin((t + phase) * TAU)
-
-# Sets `flag` now and clears it after the demo's deferred redraw has run.
-# Events fire before the redraw is queued, so the clear waits one more step.
-func _flag_next_redraw(flag: String) -> void:
-    set(flag, true)
-    (func(): (func(): set(flag, false)).call_deferred()).call_deferred()
 
 # A sub-layer that moves its shapes as one piece.
 func _group(at: Vector2) -> MoldUiLayer:
@@ -291,43 +286,114 @@ func _set_shielded(on: bool) -> void:
 # --- Card faces ---
 # `view` is the demo's CardView button (see _make_card_slot() in the demo). It
 # sits alone in a slot, so the whole card, text included, can move freely.
-func decorate_card(view: Button, card: Dictionary, playable: bool) -> void:
+# Hand views persist while the card stays in hand: update_card() repaints them
+# and release_card() is called when the card leaves.
+func decorate_card(view: Button, card: Dictionary, playable: bool, where: String) -> void:
     # The Mold face replaces the button's panel; the button keeps input.
     for state in ["normal", "hover", "pressed", "disabled", "focus"]:
         view.add_theme_stylebox_override(state, StyleBoxEmpty.new())
+    _paint_card(view, card, playable)
+    # Grow up from the bottom edge only: the hovered card then still covers its
+    # resting rect, so the mouse cannot slip off it and make the hover flicker.
+    view.pivot_offset = Vector2(CARD_SIZE.x * 0.5, CARD_SIZE.y)
+    view.mouse_entered.connect(func():
+        if view.has_meta("flying") or not view.get_meta("playable"):
+            return
+        view.get_meta("rim").set_style(MoldStyle.opaque(Color(1.0, 0.95, 0.75)))
+        view.z_index = 1
+        _ease_card(view, 1.1))
+    view.mouse_exited.connect(func():
+        if view.has_meta("flying"):
+            return
+        view.get_meta("rim").set_style(MoldStyle.opaque(_rim_color(view.get_meta("playable"))))
+        view.z_index = 0
+        _ease_card(view, 1.0))
+    # Every new card in hand is dealt in (a new turn, or Kindle); reward cards flip over.
+    view.modulate.a = 0.0
+    view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    # Weak: the card may leave (and this view be freed) before its turn comes.
+    _queue(0.16 if where == "reward" else 0.08, _deal_card.bind(weakref(view), where == "reward"))
+
+func update_card(view: Button, card: Dictionary, playable: bool) -> void:
+    _paint_card(view, card, playable)
+    if not playable:
+        view.z_index = 0
+        _ease_card(view, 1.0)
+
+# The card left the hand without being played (end of turn, or the fight ended):
+# it drops and fades out of the overlay while the demo frees its slot.
+func release_card(view: Button) -> void:
+    if view.has_meta("flight"):
+        # Played, and its flight has not started yet: start it now, before the slot goes.
+        var flight: Array = view.get_meta("flight")
+        _fly_card(weakref(view), flight[0], flight[1])
+        return
+    if view.has_meta("flying"):
+        return
+    var from = _lift_out(view)
+    var tween = view.create_tween().set_parallel().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+    tween.tween_property(view, "position:y", from.y + 60, 0.3)
+    tween.tween_property(view, "rotation", rng.randf_range(-0.25, 0.25), 0.3)
+    tween.tween_property(view, "modulate:a", 0.0, 0.3)
+    tween.chain().tween_callback(view.queue_free)
+
+# When cards leave or arrive, the container moves the other slots at once.
+# Each card that stays is put back where it was, then slides into its new place.
+func _on_hand_presort() -> void:
+    hand_positions.clear()
+    for slot in demo.hand_box.get_children():
+        # A new slot has no size until its first sort; it has nowhere to slide from.
+        if slot.size.x > 0:
+            hand_positions[slot] = slot.global_position
+
+func _on_hand_sorted() -> void:
+    for slot in demo.hand_box.get_children():
+        var view = slot.get_node_or_null("CardView")
+        if view == null or not hand_positions.has(slot):
+            continue
+        var shift: Vector2 = hand_positions[slot] - slot.global_position
+        if shift.length() < 0.5:
+            continue
+        view.position += shift
+        view.create_tween().tween_property(view, "position", Vector2.ZERO, 0.25).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+# Moves a card view out of its slot into the overlay, at the same place on
+# screen, and returns that place. The view stops taking input.
+func _lift_out(view: Button) -> Vector2:
+    view.set_meta("flying", true)
+    view.scale = Vector2.ONE
+    view.pivot_offset = CARD_SIZE * 0.5
+    view.z_index = 1
+    var from = _point_of(view, Vector2.ZERO)
+    view.disabled = true
+    view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    view.reparent(overlay)
+    view.set_anchors_preset(Control.PRESET_TOP_LEFT)
+    view.size = CARD_SIZE
+    view.position = from
+    return from
+
+# Draws (or redraws) the face, gem and art for the card's current playability.
+func _paint_card(view: Button, card: Dictionary, playable: bool) -> void:
+    if view.has_meta("playable") and view.get_meta("playable") == playable:
+        return
+    view.set_meta("playable", playable)
+    for part in ["face_layer", "gem_layer", "art_layer"]:
+        if view.has_meta(part):
+            view.get_meta(part).queue_free()
     var layer = _make_layer(view)
-    var rim_color = _rim_color(playable)
+    view.set_meta("face_layer", layer)
     var rim = _draw_card_face(layer, card, playable)
-    _style_card_text(view, card, playable)
-    # A new hand is dealt in, and reward cards flip over, one after another.
-    if deal_pending or flip_pending:
-        view.modulate.a = 0.0
-        view.mouse_filter = Control.MOUSE_FILTER_IGNORE
-        # Weak: the hand may be rebuilt (and this view freed) before its turn comes.
-        _queue(0.08 if deal_pending else 0.16, _deal_card.bind(weakref(view), flip_pending))
+    view.set_meta("rim", rim)
     if playable:
-        # Playable cards shimmer; hovering brightens the rim and lifts the card above its neighbours.
+        # Playable cards shimmer.
         var glint = rim.control
         _loop(glint, 2.0, func(t): glint.modulate.a = 0.7 + 0.3 * _wave(t))
-        # Grow up from the bottom edge only: the hovered card then still covers its
-        # resting rect, so the mouse cannot slip off it and make the hover flicker.
-        view.pivot_offset = Vector2(CARD_SIZE.x * 0.5, CARD_SIZE.y)
-        view.mouse_entered.connect(func():
-            if view.has_meta("flying"):
-                return
-            rim.set_style(MoldStyle.opaque(Color(1.0, 0.95, 0.75)))
-            view.z_index = 1
-            _ease_card(view, 1.1))
-        view.mouse_exited.connect(func():
-            if view.has_meta("flying"):
-                return
-            rim.set_style(MoldStyle.opaque(rim_color))
-            view.z_index = 0
-            _ease_card(view, 1.0))
+    _style_card_text(view, card, playable)
 
 func _deal_card(view_ref: WeakRef, flip: bool) -> void:
     var view = view_ref.get_ref()
-    if view == null:
+    if view == null or view.has_meta("flying"):
         return
     view.mouse_filter = Control.MOUSE_FILTER_STOP
     var tween = view.create_tween().set_parallel().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
@@ -385,12 +451,14 @@ func _style_card_text(view: Button, card: Dictionary, playable: bool) -> void:
     gem.set_anchors_preset(Control.PRESET_CENTER)
     gem.show_behind_parent = true
     cost.add_child(gem)
+    view.set_meta("gem_layer", gem)
     gem.create(MoldShape.regular_polygon(4, 12, 0.25), MoldStyle.dual_radial(GOLD.lightened(0.3) * dim, GOLD.darkened(0.3) * dim))
     gem.create(MoldShape.regular_polygon_rim(4, 12, 1.5, 0.25), MoldStyle.opaque(INK), 1)
     # Art: centred in the slot the demo left between the name and the rules.
     var art = MoldUiLayer.new()
     art.set_anchors_preset(Control.PRESET_CENTER)
     view.get_node("Content/Art").add_child(art)
+    view.set_meta("art_layer", art)
     _draw_card_art(art, card, dim)
 
 func _art(art: MoldUiLayer, shape: MoldShape, style: MoldStyle, at: Vector2, rotation := 0.0, order := 0) -> void:
@@ -808,20 +876,9 @@ func _float_text(at: Vector2, text: String, color: Color, font_size := 24) -> vo
 # The demo frees the slot on its next redraw; the view lives on until it lands.
 func _fly_card(view_ref: WeakRef, card: Dictionary, to: Vector2) -> void:
     var view = view_ref.get_ref()
-    if view == null:
+    if view == null or view.has_meta("flying"):
         return
-    # Drop the hover pose first so the flight starts from the card's resting rect.
-    view.set_meta("flying", true)
-    view.scale = Vector2.ONE
-    view.pivot_offset = CARD_SIZE * 0.5
-    var from = _point_of(view, Vector2.ZERO)
-    view.disabled = true
-    view.mouse_filter = Control.MOUSE_FILTER_IGNORE
-    view.z_index = 1
-    view.reparent(overlay)
-    view.set_anchors_preset(Control.PRESET_TOP_LEFT)
-    view.size = CARD_SIZE
-    view.position = from
+    var from = _lift_out(view)
     # Rise a little, then swoop to the target and shrink away.
     var tween = view.create_tween()
     tween.tween_property(view, "position:y", from.y - 18, 0.08).set_ease(Tween.EASE_OUT)
@@ -837,15 +894,15 @@ func _fly_card(view_ref: WeakRef, card: Dictionary, to: Vector2) -> void:
         trail.tween_callback(func(): _ring(view.position + CARD_SIZE * 0.5, tint, 0.3, MoldShape.disc(5))).set_delay(0.08 + i * 0.035)
 
 # --- Game events ---
-func _on_card_played(card_id: String, hand_index: int) -> void:
+func _on_card_played(card_id: String, _hand_index: int, card_uid: int) -> void:
     var card: Dictionary = demo.CARDS[card_id]
     var to = _enemy_point() if card.has("damage") or card.has("burn") else _player_point()
-    # The hand is not redrawn yet, so the slot at hand_index holds the card played.
-    var slots = demo.hand_box.get_children()
-    if hand_index < slots.size() and not slots[hand_index].is_queued_for_deletion():
-        var view = slots[hand_index].get_node_or_null("CardView")
-        if view:
+    for slot in demo.hand_box.get_children():
+        var view = slot.get_node_or_null("CardView")
+        if slot.get_meta("uid") == card_uid and view:
             # Deferred: this event can fire inside the view's own `pressed` signal.
+            # If the demo releases the card first, release_card() starts the flight.
+            view.set_meta("flight", [card, to])
             _fly_card.call_deferred(weakref(view), card, to)
     # What the card does waits until it lands.
     busy_until = maxf(busy_until, Time.get_ticks_msec() / 1000.0 + 0.3)
@@ -939,7 +996,6 @@ func _on_fight_started(enemy_name: String, fight_number: int, fight_count: int) 
     _typewrite(demo.enemy_label)
 
 func _on_turn_started(turn: int) -> void:
-    _flag_next_redraw("deal_pending")
     # The first turn of a fight already has its title card.
     if turn > 1:
         _queue(0.35, func(): _banner(_point_of(demo.hand_box), "Turn %d" % turn, GOLD, 28))
@@ -964,10 +1020,9 @@ func _on_fight_ended(enemy_name: String, won: bool) -> void:
             _vignette(HURT_RED, 1.4)
             _screen_shake(16.0)
     _queue(0.7, finale)
-    if won and not last_fight:
-        _flag_next_redraw("flip_pending")
-    elif won:
+    # A win mid-run goes straight to the reward panel; only the end of the run gets a title.
+    if won and last_fight:
         _queue(1.6, func(): _title_card("Every fight cleared", "Victory", GOLD, 1.0))
-    else:
+    elif not won:
         _queue(1.6, func(): _title_card("The lantern goes out", "Defeated", HURT_RED, 1.0))
     _typewrite(demo.enemy_label)
