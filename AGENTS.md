@@ -91,6 +91,9 @@ The server utilizes a decoupled architecture routing requests to specialized reg
   * Skin scripts have no `class_name`. Demos call them through duck-typed methods and keep their plain visuals as the fallback.
   * When Mold is loaded, show its credit in game (`MoldSkins.make_credit_label()`).
 
+### F. Example Visuals
+* **Standard:** Before changing how a demo looks or moves, read [`examples/VISUAL_GUIDELINES.md`](addons/mcp_server/examples/VISUAL_GUIDELINES.md). It covers game-event signals, skin hooks, node tree rules, palette, motion, effects and the testing checklist.
+
 ---
 
 ## 5. Directory & File Structure
@@ -126,6 +129,7 @@ res://
         │   └── tool_get_metrics.gd  # Client status performance/telemetry reporter
         │
         └── examples/                # Demo configurations & scenes
+            ├── VISUAL_GUIDELINES.md       # How demos build visuals, motion and effects
             ├── sample_registration.gd     # Exemplary usage of the GDScript runtime API
             ├── CSharpToolExample.cs       # Reference layout for a decoupled C# module
             ├── demo_game.tscn             # Playable 2D RPG Demo Game scene
