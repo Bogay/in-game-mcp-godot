@@ -23,9 +23,6 @@ func _ready() -> void:
 		p_color = main.players[owner_id]["color"]
 
 func _process(_delta: float) -> void:
-	if mold_body:
-		# Construction sites show a faded Mold body until finished.
-		mold_body.modulate.a = 0.45 if is_under_construction else 1.0
 	queue_redraw()
 
 func _draw() -> void:
@@ -116,7 +113,7 @@ func _draw() -> void:
 func _draw_polygon_node(center: Vector2, radius: float, sides: int, color: Color) -> void:
 	var points = PackedVector2Array()
 	for i in range(sides):
-		var angle = i * TAU / sides
+		var angle = i * TAU / sides - PI / 2.0 # First point straight up, so roofs point up.
 		points.append(center + Vector2(cos(angle), sin(angle)) * radius)
 	draw_colored_polygon(points, color)
 	draw_polyline(points, color.lightened(0.25), 1.5)

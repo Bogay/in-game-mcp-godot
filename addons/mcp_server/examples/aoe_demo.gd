@@ -11,6 +11,26 @@ const MoldSkins = preload("res://addons/mcp_server/examples/mold_skins/mold_skin
 const MOLD_SKIN_PATH = "res://addons/mcp_server/examples/mold_skins/aoe_mold_skin.gd"
 var mold_skin = null # Duck-typed; see mold_skins/aoe_mold_skin.gd
 
+# --- Game Events ---
+# Emitted while the rules resolve, so a presentation layer (such as the Mold
+# skin) can show each step where it happens. The plain visuals do not use them.
+# Entities are passed live; a destroyed entity is reported before it is freed.
+signal resource_spawned(resource: AoEResource)
+signal unit_spawned(unit: AoEUnit)
+signal building_placed(building: AoEBuilding) # Also the starting Town Centers.
+signal building_completed(building: AoEBuilding)
+signal attack_landed(attacker: AoEUnit, target: Node2D, damage: float)
+# kind is "unit" or "building"; entity_type is its unit_type or building_type.
+signal entity_destroyed(kind: String, entity_type: String, owner_id: int, at: Vector2)
+signal resource_depleted(resource_type: String, at: Vector2)
+# cargo_type is "food", "wood" or "gold"; at is the Town Center that took it.
+signal resource_deposited(player_id: int, cargo_type: String, amount: int, at: Vector2)
+signal unit_queued(building: AoEBuilding, unit_type: String)
+# reason is a short player-facing phrase, such as "Population cap".
+signal order_failed(player_id: int, reason: String, at: Vector2)
+# action is "move", "gather", "attack" or "build"; target is the point on the map.
+signal command_issued(player_id: int, unit_ids: Array, action: String, target: Vector2)
+
 # --- Game State & Player Resources ---
 var players = {
 	0: { "name": "Human", "wood": 300, "gold": 300, "food": 300, "pop": 0, "cap": 10, "color": Color(0.23, 0.53, 1.0) }, # Blue
@@ -44,6 +64,11 @@ var placement_cost: int = 0
 
 # --- UI Controls ---
 var players_grid: GridContainer
+var player_cells: Dictionary = {} # player_id -> { "name", "food", "wood", "gold", "pop" } Labels
+var top_draw: Node2D # Drag box and placement ghost, drawn above the entities.
+var sidebar_title: Label
+var legend_icons: Dictionary = {} # Legend entry key ("tree", "villager", ...) -> its Icon label.
+var sidebar_layout: VBoxContainer # Section headers and HSeparators live directly in it.
 var selection_title: Label
 var selection_details: Label
 var action_panel: HBoxContainer
@@ -55,37 +80,50 @@ func _ready() -> void:
 	var bg = ColorRect.new()
 	bg.color = Color(0.18, 0.28, 0.15) # Grass Green Theme
 	bg.size = Vector2(play_area_width, screen_height)
+	# Backgrounds draw behind this node's own _draw() (grid and action lines).
+	bg.show_behind_parent = true
 	add_child(bg)
-	
+
 	# 2. Setup sidebar background panel (glassmorphism/dark style)
 	var sidebar_bg = ColorRect.new()
 	sidebar_bg.color = Color(0.06, 0.07, 0.1)
 	sidebar_bg.position = Vector2(play_area_width, 0)
 	sidebar_bg.size = Vector2(screen_width - play_area_width, screen_height)
+	sidebar_bg.show_behind_parent = true
 	add_child(sidebar_bg)
-	
+
 	# Border line separating play area and sidebar
 	var border = ColorRect.new()
 	border.color = Color(0.2, 0.25, 0.3)
 	border.position = Vector2(play_area_width, 0)
 	border.size = Vector2(2, screen_height)
+	border.show_behind_parent = true
 	add_child(border)
-	
+
 	# 3. Create Entity Containers
 	resource_container = Node2D.new()
 	resource_container.name = "Resources"
 	add_child(resource_container)
-	
+
 	building_container = Node2D.new()
 	building_container.name = "Buildings"
 	add_child(building_container)
-	
+
 	unit_container = Node2D.new()
 	unit_container.name = "Units"
 	add_child(unit_container)
-	
-	# 4. Populate Resources (load the Mold skin first so every entity gets it)
+
+	top_draw = Node2D.new()
+	top_draw.name = "SelectionOverlay"
+	top_draw.draw.connect(_draw_selection_overlay)
+	add_child(top_draw)
+
+	# 4. Initialize UI and the optional skin before anything spawns, so the
+	# skin sees every entity through the game events.
 	mold_skin = MoldSkins.create_skin(MOLD_SKIN_PATH)
+	_setup_ui()
+	if mold_skin:
+		mold_skin.setup(self)
 	_spawn_initial_resources()
 	
 	# 5. Spawn Player Starting Entities (Town Center + 3 Villagers)
@@ -106,10 +144,7 @@ func _ready() -> void:
 	_spawn_unit_internal(2, "villager", Vector2(580, 324))
 	_spawn_unit_internal(2, "villager", Vector2(650, 250))
 	_spawn_unit_internal(2, "villager", Vector2(580, 250))
-	
-	# 6. Initialize UI
-	_setup_ui()
-	
+
 	# 7. Connect to MCP Server tool logger
 	MCPServer.tool_called.connect(_on_mcp_tool_called)
 	
@@ -153,6 +188,7 @@ func _spawn_initial_resources() -> void:
 
 func _process(_delta: float) -> void:
 	queue_redraw() # Refresh rendering of selection rings, paths, and health bars
+	top_draw.queue_redraw()
 	_update_ui_displays()
 
 func _physics_process(delta: float) -> void:
@@ -257,7 +293,10 @@ func _simulate_units(delta: float) -> void:
 						# Deduct resource node amount
 						res_node.amount -= 2.5 * delta
 						if res_node.amount <= 0:
-							res_node.queue_free()
+							# Several gatherers can empty it in the same frame; report it once.
+							if not res_node.is_queued_for_deletion():
+								resource_depleted.emit(res_node.resource_type, res_node.position)
+								res_node.queue_free()
 							unit.state = "returning"
 							
 						if unit.cargo_amount >= unit.max_cargo:
@@ -286,6 +325,8 @@ func _simulate_units(delta: float) -> void:
 						var type_str = unit.cargo_type
 						if type_str != "none":
 							players[unit.owner_id][type_str] = players[unit.owner_id][type_str] + int(unit.cargo_amount)
+							if int(unit.cargo_amount) > 0:
+								resource_deposited.emit(unit.owner_id, type_str, int(unit.cargo_amount), tc.position)
 							unit.cargo_amount = 0.0
 							
 						# Head back to resource if it's still alive
@@ -314,6 +355,7 @@ func _simulate_units(delta: float) -> void:
 						b_node.health = min(b_node.max_health, b_node.health + 20.0 * delta)
 						if b_node.health >= b_node.max_health:
 							b_node.is_under_construction = false
+							building_completed.emit(b_node)
 							unit.state = "idle"
 				else:
 					unit.state = "idle"
@@ -338,12 +380,17 @@ func _simulate_units(delta: float) -> void:
 							var dmg = 6.0 if unit.unit_type == "villager" else 15.0
 							target_node.health -= dmg
 							unit.set_meta("attack_cooldown", 1.0) # 1s cooldown
-							
+							attack_landed.emit(unit, target_node, dmg)
+
 							# Visual attack effect flash trigger
 							unit.set_meta("attack_flash_t", 0.15)
 							unit.set_meta("attack_flash_pos", target_node.position)
-							
-							if target_node.health <= 0:
+
+							# Two attackers can finish the target in the same frame; destroy it once.
+							if target_node.health <= 0 and not target_node.is_queued_for_deletion():
+								entity_destroyed.emit("building" if is_building else "unit",
+									target_node.building_type if is_building else target_node.unit_type,
+									target_node.owner_id, target_node.position)
 								# Destroy!
 								_log_message("Combat: Player %d's %s destroyed Player %d's %s!" % [
 									unit.owner_id, unit.unit_type.capitalize(),
@@ -381,28 +428,8 @@ func _draw() -> void:
 		draw_line(Vector2(x, 0), Vector2(x, screen_height), grid_color, 1.0)
 	for y in range(0, int(screen_height), 50):
 		draw_line(Vector2(0, y), Vector2(play_area_width, y), grid_color, 1.0)
-		
-	# B. Draw selection box (while dragging)
-	if is_dragging:
-		var rect = Rect2(drag_start, drag_current - drag_start)
-		draw_rect(rect, Color(0.2, 0.6, 1.0, 0.15), true)
-		draw_rect(rect, Color(0.2, 0.6, 1.0, 0.6), false, 1.5)
-		
-	# C. Draw building placement ghost
-	if placement_mode:
-		var mouse_pos = get_local_mouse_position()
-		mouse_pos.x = clamp(mouse_pos.x, 24.0, play_area_width - 24.0)
-		mouse_pos.y = clamp(mouse_pos.y, 24.0, screen_height - 24.0)
-		
-		var size = Vector2(32, 32) if placement_type == "house" else Vector2(48, 48)
-		var offset = -size / 2.0
-		
-		var can_afford = players[0]["wood"] >= placement_cost
-		var color = Color(0.2, 1.0, 0.2, 0.4) if can_afford else Color(1.0, 0.2, 0.2, 0.4)
-		draw_rect(Rect2(mouse_pos + offset, size), color, true)
-		draw_rect(Rect2(mouse_pos + offset, size), color.lightened(0.3), false, 2.0)
 
-	# D. Draw Action Lines (vectors connecting units to their targets)
+	# B. Draw Action Lines (vectors connecting units to their targets)
 	for unit in unit_container.get_children():
 		var target_p = Vector2.ZERO
 		var line_color = Color(0.8, 0.8, 0.8, 0.3)
@@ -425,6 +452,28 @@ func _draw() -> void:
 			
 		if target_p != Vector2.ZERO:
 			draw_line(unit.position, target_p, line_color, 1.0)
+
+# Drawn by top_draw, above the entities.
+func _draw_selection_overlay() -> void:
+	# A. Draw selection box (while dragging)
+	if is_dragging:
+		var rect = Rect2(drag_start, drag_current - drag_start)
+		top_draw.draw_rect(rect, Color(0.2, 0.6, 1.0, 0.15), true)
+		top_draw.draw_rect(rect, Color(0.2, 0.6, 1.0, 0.6), false, 1.5)
+
+	# B. Draw building placement ghost
+	if placement_mode:
+		var mouse_pos = get_local_mouse_position()
+		mouse_pos.x = clamp(mouse_pos.x, 24.0, play_area_width - 24.0)
+		mouse_pos.y = clamp(mouse_pos.y, 24.0, screen_height - 24.0)
+
+		var size = Vector2(32, 32) if placement_type == "house" else Vector2(48, 48)
+		var offset = -size / 2.0
+
+		var can_afford = players[0]["wood"] >= placement_cost
+		var color = Color(0.2, 1.0, 0.2, 0.4) if can_afford else Color(1.0, 0.2, 0.2, 0.4)
+		top_draw.draw_rect(Rect2(mouse_pos + offset, size), color, true)
+		top_draw.draw_rect(Rect2(mouse_pos + offset, size), color.lightened(0.3), false, 2.0)
 
 # --- Helper drawing methods ---
 func _draw_polygon_node(center: Vector2, radius: float, sides: int, color: Color) -> void:
@@ -461,8 +510,7 @@ func _spawn_resource_internal(type: String, pos: Vector2) -> AoEResource:
 	next_entity_id += 1
 	res.name = "Resource_%s_%d" % [type.capitalize(), res.resource_id]
 	resource_container.add_child(res)
-	if mold_skin:
-		mold_skin.decorate_resource(res)
+	resource_spawned.emit(res)
 	return res
 
 func _spawn_building_internal(owner_id: int, type: String, pos: Vector2, is_construction: bool = false) -> AoEBuilding:
@@ -485,8 +533,7 @@ func _spawn_building_internal(owner_id: int, type: String, pos: Vector2, is_cons
 	next_entity_id += 1
 	bld.name = "Building_%s_P%d_%d" % [type.capitalize(), owner_id, bld.building_id]
 	building_container.add_child(bld)
-	if mold_skin:
-		mold_skin.decorate_building(bld)
+	building_placed.emit(bld)
 
 	# Instantly recalculate limits
 	_recalculate_population()
@@ -497,6 +544,7 @@ func _spawn_unit_internal(owner_id: int, type: String, pos: Vector2) -> AoEUnit:
 	_recalculate_population()
 	if players[owner_id]["pop"] >= players[owner_id]["cap"]:
 		_log_message("Economy: Player %d hit population cap (%d/%d). Spawn canceled." % [owner_id, players[owner_id]["pop"], players[owner_id]["cap"]])
+		order_failed.emit(owner_id, "Population cap", pos)
 		return null
 		
 	var unit = AoEUnit.new()
@@ -515,8 +563,7 @@ func _spawn_unit_internal(owner_id: int, type: String, pos: Vector2) -> AoEUnit:
 	next_entity_id += 1
 	unit.name = "Unit_%s_P%d_%d" % [type.capitalize(), owner_id, unit.unit_id]
 	unit_container.add_child(unit)
-	if mold_skin:
-		mold_skin.decorate_unit(unit)
+	unit_spawned.emit(unit)
 
 	# Recalculate limits
 	_recalculate_population()
@@ -584,16 +631,21 @@ func _input(event: InputEvent) -> void:
 						var new_bld = _spawn_building_internal(0, placement_type, m_pos, true)
 						
 						# Command selected villagers to build it
+						var builders = []
 						for unit in selected_entities:
 							if unit is AoEUnit and unit.unit_type == "villager" and unit.owner_id == 0:
 								unit.state = "building"
 								unit.target_entity_id = new_bld.building_id
 								unit.target_position = new_bld.position
-								
+								builders.append(unit.unit_id)
+						if not builders.is_empty():
+							command_issued.emit(0, builders, "build", new_bld.position)
+
 						placement_mode = false
 						queue_redraw()
 					else:
 						_log_message("System: Not enough wood to construct %s!" % placement_type.capitalize())
+						order_failed.emit(0, "Need %d wood" % placement_cost, m_pos)
 				return
 			elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
 				# Cancel placement
@@ -696,6 +748,9 @@ func _input(event: InputEvent) -> void:
 						break
 						
 				# Issue commands to all selected human villagers/soldiers
+				var ordered = []
+				var order_action = ""
+				var order_target = click_pos
 				for item in selected_entities:
 					if item is AoEUnit and item.owner_id == 0:
 						if clicked_res:
@@ -705,6 +760,9 @@ func _input(event: InputEvent) -> void:
 								item.target_entity_id = clicked_res.resource_id
 								item.target_position = clicked_res.position
 								_log_message("Player: Command Villager %d to gather resource %d." % [item.unit_id, clicked_res.resource_id])
+								order_action = "gather"
+								ordered.append(item.unit_id)
+								order_target = clicked_res.position
 						elif clicked_bld:
 							# Build or attack command
 							if clicked_bld.owner_id != 0: # Enemy building
@@ -712,12 +770,18 @@ func _input(event: InputEvent) -> void:
 								item.target_entity_id = clicked_bld.building_id
 								item.target_position = clicked_bld.position
 								_log_message("Player: Command %s %d to attack enemy building %d." % [item.unit_type.capitalize(), item.unit_id, clicked_bld.building_id])
+								order_action = "attack"
+								ordered.append(item.unit_id)
+								order_target = clicked_bld.position
 							elif clicked_bld.is_under_construction: # Repair/Build friendly
 								if item.unit_type == "villager":
 									item.state = "building"
 									item.target_entity_id = clicked_bld.building_id
 									item.target_position = clicked_bld.position
 									_log_message("Player: Command Villager %d to construct building %d." % [item.unit_id, clicked_bld.building_id])
+									order_action = "build"
+									ordered.append(item.unit_id)
+									order_target = clicked_bld.position
 						elif clicked_unit:
 							# Attack command
 							if clicked_unit.owner_id != 0: # Enemy unit
@@ -725,12 +789,19 @@ func _input(event: InputEvent) -> void:
 								item.target_entity_id = clicked_unit.unit_id
 								item.target_position = clicked_unit.position
 								_log_message("Player: Command %s %d to attack enemy unit %d." % [item.unit_type.capitalize(), item.unit_id, clicked_unit.unit_id])
+								order_action = "attack"
+								ordered.append(item.unit_id)
+								order_target = clicked_unit.position
 						else:
 							# Movement command
 							item.state = "moving"
 							item.target_position = click_pos
 							item.target_entity_id = -1
 							_log_message("Player: Command %s %d to move to (%d, %d)." % [item.unit_type.capitalize(), item.unit_id, int(click_pos.x), int(click_pos.y)])
+							order_action = "move"
+							ordered.append(item.unit_id)
+				if not ordered.is_empty() and order_action != "":
+					command_issued.emit(0, ordered, order_action, order_target)
 				queue_redraw()
 
 	elif event is InputEventMouseMotion:
@@ -747,7 +818,8 @@ func _deferred_command_units(player_id: int, unit_ids: Array, action: String, ta
 	var int_unit_ids = []
 	for uid in unit_ids:
 		int_unit_ids.append(int(uid))
-	
+
+	var ordered = []
 	for unit in units:
 		if unit.owner_id == player_id and unit.unit_id in int_unit_ids:
 			match action:
@@ -755,7 +827,8 @@ func _deferred_command_units(player_id: int, unit_ids: Array, action: String, ta
 					unit.state = "moving"
 					unit.target_position = target_pos
 					unit.target_entity_id = -1
-					
+					ordered.append(unit.unit_id)
+
 				"gather":
 					if unit.unit_type == "villager":
 						var res = _find_entity_by_id(resources, target_id)
@@ -763,7 +836,8 @@ func _deferred_command_units(player_id: int, unit_ids: Array, action: String, ta
 							unit.state = "gathering"
 							unit.target_entity_id = target_id
 							unit.target_position = res.position
-							
+							ordered.append(unit.unit_id)
+
 				"attack":
 					var enemy = _find_entity_by_id(units, target_id)
 					if not enemy:
@@ -772,6 +846,11 @@ func _deferred_command_units(player_id: int, unit_ids: Array, action: String, ta
 						unit.state = "attacking"
 						unit.target_entity_id = target_id
 						unit.target_position = enemy.position
+						ordered.append(unit.unit_id)
+	if not ordered.is_empty():
+		# Every ordered unit got the same target, so the last one tells where it is.
+		var target = _find_entity_by_id(units, ordered[-1]).target_position
+		command_issued.emit(player_id, ordered, action, target)
 
 func _deferred_spawn_unit(player_id: int, building_id: int, unit_type: String) -> void:
 	var bld = _find_entity_by_id(building_container.get_children(), building_id)
@@ -789,15 +868,18 @@ func _deferred_spawn_unit(player_id: int, building_id: int, unit_type: String) -
 				
 		if players[player_id]["pop"] + queued_count >= players[player_id]["cap"]:
 			_log_message("Economy: Player %d hit population cap. Training failed." % player_id)
+			order_failed.emit(player_id, "Population cap", bld.position)
 			return
-			
+
 		if players[player_id]["food"] >= food_cost and players[player_id]["gold"] >= gold_cost:
 			players[player_id]["food"] -= food_cost
 			players[player_id]["gold"] -= gold_cost
 			bld.spawn_queue.append(unit_type)
 			_log_message("Building: Player %d's TC/Barracks queued %s." % [player_id, unit_type.capitalize()])
+			unit_queued.emit(bld, unit_type)
 		else:
 			_log_message("System: Player %d insufficient resources to spawn %s." % [player_id, unit_type])
+			order_failed.emit(player_id, "Need food" if players[player_id]["food"] < food_cost else "Need gold", bld.position)
 
 func _deferred_place_building(player_id: int, villager_id: int, building_type: String, pos: Vector2) -> void:
 	var builder = _find_entity_by_id(unit_container.get_children(), villager_id)
@@ -811,8 +893,10 @@ func _deferred_place_building(player_id: int, villager_id: int, building_type: S
 			builder.target_entity_id = site.building_id
 			builder.target_position = site.position
 			_log_message("Building: Player %d placed %s site at (%d, %d)." % [player_id, building_type.capitalize(), int(pos.x), int(pos.y)])
+			command_issued.emit(player_id, [builder.unit_id], "build", site.position)
 		else:
 			_log_message("System: Player %d insufficient wood for %s." % [player_id, building_type])
+			order_failed.emit(player_id, "Need %d wood" % cost, pos)
 
 # --- UI Sidebar Layout Setup ---
 func _setup_ui() -> void:
@@ -820,9 +904,11 @@ func _setup_ui() -> void:
 	layout.position = Vector2(play_area_width + 15, 15)
 	layout.size = Vector2(screen_width - play_area_width - 30, screen_height - 30)
 	add_child(layout)
+	sidebar_layout = layout
 	
 	# Title
 	var title = Label.new()
+	sidebar_title = title
 	title.text = "2D MULTI-PLAYER RTS DEMO"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_color_override("font_color", Color(0.3, 0.7, 1.0))
@@ -849,7 +935,22 @@ func _setup_ui() -> void:
 		lbl.add_theme_font_size_override("font_size", 11)
 		lbl.add_theme_color_override("font_color", Color(0.5, 0.6, 0.7))
 		players_grid.add_child(lbl)
-		
+
+	# One persistent label per cell, so a skin can decorate and flash it.
+	# Node names: Name_<id>, Food_<id>, Wood_<id>, Gold_<id>, Pop_<id>.
+	for id in [0, 1, 2]:
+		var cells = {}
+		for key in ["name", "food", "wood", "gold", "pop"]:
+			var cell = Label.new()
+			cell.name = "%s_%d" % [key.capitalize(), id]
+			cell.add_theme_font_size_override("font_size", 11)
+			if key == "name":
+				cell.text = players[id]["name"]
+				cell.add_theme_color_override("font_color", players[id]["color"])
+			players_grid.add_child(cell)
+			cells[key] = cell
+		player_cells[id] = cells
+
 	layout.add_child(players_grid)
 	layout.add_child(HSeparator.new())
 	
@@ -859,35 +960,46 @@ func _setup_ui() -> void:
 	legend_hdr.add_theme_color_override("font_color", Color(0.8, 0.8, 0.8))
 	layout.add_child(legend_hdr)
 	
+	# One row per entry: Icon, Name and Desc labels. Plain mode shows an emoji in
+	# Icon; a skin can clear it and draw there. legend_icons maps entry key -> Icon.
 	var legend_grid = GridContainer.new()
-	legend_grid.columns = 2
-	legend_grid.add_theme_constant_override("h_separation", 15)
+	legend_grid.columns = 3
+	legend_grid.add_theme_constant_override("h_separation", 8)
 	legend_grid.add_theme_constant_override("v_separation", 4)
-	
+
 	var legend_items = [
-		["🌲 Tree (Green Canopy)", "Wood resource"],
-		["🪙 Gold Mine (Outcrop)", "Gold resource"],
-		["🍒 Berry Bush (Berries)", "Food resource"],
-		["🏛️ Town Center (Keep)", "Trains Villagers"],
-		["🛡️ Barracks (Crossed Swords)", "Trains Soldiers"],
-		["🏠 House (Pitched Roof)", "Adds +5 Pop Cap"],
-		["🧑‍🌾 Villager (Straw Hat)", "Gathers / Builds"],
-		["⚔️ Soldier (Steel Helmet)", "Attacks / Guards"]
+		["tree", "🌲", "Tree (Green Canopy)", "Wood resource"],
+		["gold_mine", "🪙", "Gold Mine (Outcrop)", "Gold resource"],
+		["berry_bush", "🍒", "Berry Bush (Berries)", "Food resource"],
+		["town_center", "🏛️", "Town Center (Keep)", "Trains Villagers"],
+		["barracks", "🛡️", "Barracks (Crossed Swords)", "Trains Soldiers"],
+		["house", "🏠", "House (Pitched Roof)", "Adds +5 Pop Cap"],
+		["villager", "🧑‍🌾", "Villager (Straw Hat)", "Gathers / Builds"],
+		["soldier", "⚔️", "Soldier (Steel Helmet)", "Attacks / Guards"]
 	]
-	
-	for pair in legend_items:
+
+	for item in legend_items:
+		var icon_lbl = Label.new()
+		icon_lbl.name = "Icon_%s" % item[0]
+		icon_lbl.text = item[1]
+		icon_lbl.custom_minimum_size = Vector2(16, 16)
+		icon_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		icon_lbl.add_theme_font_size_override("font_size", 10)
+		legend_grid.add_child(icon_lbl)
+		legend_icons[item[0]] = icon_lbl
+
 		var name_lbl = Label.new()
-		name_lbl.text = pair[0]
+		name_lbl.text = item[2]
 		name_lbl.add_theme_font_size_override("font_size", 10)
 		name_lbl.add_theme_color_override("font_color", Color(0.9, 0.9, 0.9))
 		legend_grid.add_child(name_lbl)
-		
+
 		var desc_lbl = Label.new()
-		desc_lbl.text = pair[1]
+		desc_lbl.text = item[3]
 		desc_lbl.add_theme_font_size_override("font_size", 10)
 		desc_lbl.add_theme_color_override("font_color", Color(0.6, 0.6, 0.6))
 		legend_grid.add_child(desc_lbl)
-		
+
 	layout.add_child(legend_grid)
 	layout.add_child(HSeparator.new())
 	
@@ -921,7 +1033,9 @@ func _setup_ui() -> void:
 	layout.add_child(logs_hdr)
 	
 	log_text = RichTextLabel.new()
-	log_text.custom_minimum_size = Vector2(0, 110)
+	# The log takes the room left over, so action buttons never push the sidebar off screen.
+	log_text.custom_minimum_size = Vector2(0, 60)
+	log_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	log_text.scroll_active = true
 	log_text.scroll_following = true
 	log_text.autowrap_mode = TextServer.AUTOWRAP_WORD
@@ -932,44 +1046,14 @@ func _setup_ui() -> void:
 		layout.add_child(MoldSkins.make_credit_label())
 
 func _update_ui_displays() -> void:
-	# 1. Update Grid Content
-	# Clear old values (skip headers, which is columns = 5 elements)
-	while players_grid.get_child_count() > 5:
-		var c = players_grid.get_child(5)
-		players_grid.remove_child(c)
-		c.queue_free()
-		
-	# Populate values
-	for id in [0, 1, 2]:
+	# 1. Update Grid Content (cells persist; only their text changes)
+	for id in player_cells:
 		var p_info = players[id]
-		var col = p_info["color"]
-		
-		var name_lbl = Label.new()
-		name_lbl.text = p_info["name"]
-		name_lbl.add_theme_color_override("font_color", col)
-		name_lbl.add_theme_font_size_override("font_size", 11)
-		players_grid.add_child(name_lbl)
-		
-		var food_lbl = Label.new()
-		food_lbl.text = str(p_info["food"])
-		food_lbl.add_theme_font_size_override("font_size", 11)
-		players_grid.add_child(food_lbl)
-		
-		var wood_lbl = Label.new()
-		wood_lbl.text = str(p_info["wood"])
-		wood_lbl.add_theme_font_size_override("font_size", 11)
-		players_grid.add_child(wood_lbl)
-		
-		var gold_lbl = Label.new()
-		gold_lbl.text = str(p_info["gold"])
-		gold_lbl.add_theme_font_size_override("font_size", 11)
-		players_grid.add_child(gold_lbl)
-		
-		var pop_lbl = Label.new()
-		pop_lbl.text = "%d/%d" % [p_info["pop"], p_info["cap"]]
-		pop_lbl.add_theme_font_size_override("font_size", 11)
-		players_grid.add_child(pop_lbl)
-		
+		var cells: Dictionary = player_cells[id]
+		for key in ["food", "wood", "gold"]:
+			cells[key].text = str(p_info[key])
+		cells["pop"].text = "%d/%d" % [p_info["pop"], p_info["cap"]]
+
 	# 2. Update Connection Status
 	var count = MCPServer.connected_peers.size()
 	conn_label.text = "MCP Clients: %d connected" % count
@@ -1045,19 +1129,12 @@ func _update_selection_panel() -> void:
 			
 			# If human villager: show construct buttons
 			if selection_changed and first.owner_id == 0 and first.unit_type == "villager":
-				var bh = Button.new()
-				bh.text = "House (50w)"
-				bh.pressed.connect(func(): _start_placement("house", 50))
-				action_panel.add_child(bh)
-				
-				var bb = Button.new()
-				bb.text = "Barracks (150w)"
-				bb.pressed.connect(func(): _start_placement("barracks", 150))
-				action_panel.add_child(bb)
+				_add_action_button("House (50w)", func(): _start_placement("house", 50))
+				_add_action_button("Barracks (150w)", func(): _start_placement("barracks", 150))
 		else:
 			selection_title.text = "Selected Units (%d)" % selected_entities.size()
 			selection_details.text = "Villagers: %d\nSoldiers: %d" % [v_count, s_count]
-			
+
 	elif first is AoEBuilding:
 		selection_title.text = "%s (ID: %d)" % [first.building_type.capitalize().replace("_", " "), first.building_id]
 		var owner_name = players[first.owner_id]["name"]
@@ -1066,23 +1143,25 @@ func _update_selection_panel() -> void:
 		if not first.spawn_queue.is_empty():
 			progress_str = "\nTraining: %s (Queue: %d)" % [first.spawn_queue[0].capitalize(), first.spawn_queue.size()]
 		selection_details.text = "Owner: %s\nHealth: %d/%d\nStatus: %s%s" % [owner_name, int(first.health), int(first.max_health), build_state, progress_str]
-		
+
 		# If human building: show training buttons
 		if selection_changed and first.owner_id == 0 and not first.is_under_construction:
 			if first.building_type == "town_center":
-				var train_v = Button.new()
-				train_v.text = "Train Villager (50f)"
-				train_v.pressed.connect(func(): _deferred_spawn_unit(0, first.building_id, "villager"))
-				action_panel.add_child(train_v)
+				_add_action_button("Train Villager (50f)", func(): _deferred_spawn_unit(0, first.building_id, "villager"))
 			elif first.building_type == "barracks":
-				var train_s = Button.new()
-				train_s.text = "Train Soldier (50f, 30g)"
-				train_s.pressed.connect(func(): _deferred_spawn_unit(0, first.building_id, "soldier"))
-				action_panel.add_child(train_s)
+				_add_action_button("Train Soldier (50f, 30g)", func(): _deferred_spawn_unit(0, first.building_id, "soldier"))
 				
 	elif first is AoEResource:
 		selection_title.text = "%s (ID: %d)" % [first.resource_type.capitalize().replace("_", " "), first.resource_id]
 		selection_details.text = "Amount Remaining: %d/%d" % [int(first.amount), int(first.max_amount)]
+
+func _add_action_button(text: String, on_pressed: Callable) -> void:
+	var btn = Button.new()
+	btn.text = text
+	btn.pressed.connect(on_pressed)
+	action_panel.add_child(btn)
+	if mold_skin:
+		mold_skin.decorate_action_button(btn)
 
 func _start_placement(type: String, cost: int) -> void:
 	placement_mode = true

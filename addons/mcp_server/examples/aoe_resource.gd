@@ -49,7 +49,12 @@ func _draw() -> void:
 		draw_circle(Vector2(-6, -2), 7.0, Color(0.08, 0.4, 0.12))
 		draw_circle(Vector2(6, -2), 7.0, Color(0.08, 0.4, 0.12))
 		
-	# Quantity label
+	# Quantity label: only once the resource is being used, or when selected,
+	# so full clustered trees do not stack their labels on top of each other.
+	var main = get_tree().root.get_node_or_null("AoEDemoGame")
+	var is_selected = main and self in main.selected_entities
+	if amount >= max_amount and not is_selected:
+		return
 	var radius = 14.0 if resource_type == "gold_mine" else 10.0
 	draw_string(ThemeDB.fallback_font, Vector2(-15, radius + 14), str(int(amount)), HORIZONTAL_ALIGNMENT_CENTER, 30, 9, Color(0.85, 0.85, 0.85))
 
