@@ -2,7 +2,8 @@
 
 How to build and polish the visuals of the example demos. The card battler
 (`card_battle_demo.gd` with `mold_skins/card_battle_mold_skin.gd`) is the
-reference: when in doubt, copy its patterns.
+reference: when in doubt, copy its patterns. The visual novel follows it
+closely; the AoE demo shows the real-time variant (§5.1).
 
 The licence rules for Mold in `AGENTS.md` §4.E still apply and win over
 anything here.
@@ -59,6 +60,11 @@ loaded:
 | `decorate_<item>(view, ...)` | Once, when a view for an item is created. |
 | `update_<item>(view, ...)` | When an existing view's state changes. |
 | `release_<item>(view)` | When an item leaves. The skin may take the view and animate it out. |
+| `reveal_text(label, duration)` | Instead of the demo's own typewriter, so the text waits for the transition before it (visual novel). |
+
+A demo whose entities spawn in rules code (AoE) emits a `<entity>_spawned`
+signal instead of calling `decorate_<item>()`; it calls `setup()` before
+anything spawns.
 
 ### 2.4 Node tree rules
 
@@ -94,6 +100,16 @@ Use these tokens in skins. Define them as constants at the top of the skin.
 | `SHIELD_BLUE` | `Color(0.55, 0.75, 0.95)` | Shield, block, defend |
 | `HEAL_GREEN` | `Color(0.56, 0.82, 0.62)` | Heal, buff to the player |
 | `BURN_ORANGE` | `Color(1.0, 0.6, 0.25)` | Burn and other damage over time |
+
+Some demos add tokens of their own. Keep them to that demo's skin:
+
+| Token | Value | Demo | Use |
+| --- | --- | --- | --- |
+| `AI_VIOLET` | `Color(0.72, 0.64, 0.95)` | Visual novel | The AI co-writer's work: AI-written tag, unwritten scenes, "new scene" |
+| `LAMP_LIGHT` | `Color(1.0, 0.88, 0.55)` | Visual novel | The lighthouse lamp, ending titles |
+| `RESOURCE_COLORS` | food `(0.96, 0.7, 0.86)`, wood `(0.84, 0.64, 0.42)`, gold = `GOLD` | AoE | Deposits, sidebar icons, depletion puffs |
+| `DUST` | `Color(0.78, 0.68, 0.5)` | AoE | Construction and rubble |
+| `DIM_TEXT` | `Color(0.72, 0.72, 0.78)` | AoE | Orders that failed |
 
 - One meaning per colour. Do not use red for anything except harm.
 - Show "not available" by darkening (`darkened(0.5)`) or dimming text colour,
@@ -184,6 +200,28 @@ Use the same effect for the same meaning in every demo.
 | Win | Enemy bursts into motes and fades, banner, then the reward panel fades in |
 | Run end | Title card ("Victory" or "Defeated") |
 | Nothing left to do | The next action (End Turn) pulses |
+| Choice taken | The chosen view lifts and fades upward; the other choices drop away |
+| Choice opens (its target now exists) | Flip in (scale Y from 0.03, because the row is wide), sparks, a short note ("new scene") |
+| Content made by the AI | `AI_VIOLET`: banner over the stage, a flash on the count, and its "missing" chip pops |
+| Story ending | Title card, then the lighthouse lamp lights with a ring and sparks; the end row fades in |
+| Jump / restart | A quick dark veil / a title card |
+| Progress marker gained (flag) | Gold chip glows in, ring, "+ flag" |
+| New character | Ring and banner in the character's colour |
+| Order given (RTS) | Ping at the target (move: team ring; gather: dashed ring; build: diamond; attack: double red ring) and a small ring on each ordered unit |
+| Construction (RTS) | Dashed scaffold; the body rises with progress; on completion it settles with a squash, dust and a gold ring |
+| Resource brought home (RTS) | "+N wood" in the resource colour, and the player's sidebar cell flashes |
+| Order failed (RTS) | Dim text only ("Population cap"), never red |
+| Unit lost / building lost (RTS) | Burst and team-colour motes / rubble, a small shake and a banner |
+
+### 5.1 Real-time demos
+
+The effect timeline (§4.3) is for turn-based demos. In a real-time demo (AoE)
+the game does not wait, so a queued effect would show the past:
+
+- Fire each effect at once, at the event's map position.
+- Cap the live effects (`MAX_FX`, `MAX_FLOATS`). Drop floating text first.
+- Scale text to the map: about 13 px numbers and 18 px banners, because a
+  unit is only about 20 px wide. Keep screen shake for lost buildings.
 
 ---
 
