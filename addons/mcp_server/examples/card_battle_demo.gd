@@ -11,6 +11,21 @@ extends Control
 const MoldSkins = preload("res://addons/mcp_server/examples/mold_skins/mold_skins.gd")
 const MOLD_SKIN_PATH = "res://addons/mcp_server/examples/mold_skins/card_battle_mold_skin.gd"
 
+# --- Game Events ---
+# Emitted while the rules resolve, so a presentation layer (such as the Mold
+# skin) can animate each step. They fire before the UI redraws from state in
+# _refresh_ui(); the plain UI does not use them.
+signal card_played(card_id: String, hand_index: int)
+# target is "enemy" or "player". amount is the HP lost after shield; hp is what is left.
+# source is "card", "burn" or "attack".
+signal damage_dealt(target: String, amount: int, blocked: int, hp: int, source: String)
+signal shield_gained(target: String, amount: int)
+signal healed(target: String, amount: int)
+signal enemy_acted(intent: Dictionary)
+signal fight_started(enemy_name: String, fight_number: int, fight_count: int)
+signal turn_started(turn: int)
+signal fight_ended(enemy_name: String, won: bool)
+
 const UI_URI = "ui://cards/table"
 const CATALOG_URI = "cards://catalog"
 const DECK_URI = "cards://deck"
@@ -126,6 +141,7 @@ func _start_encounter() -> void:
     hand = []
     turn = 0
     _log_message("Game: Fight %d/%d vs %s." % [encounter_index + 1, ENCOUNTERS.size(), enemy["name"]])
+    fight_started.emit(enemy["name"], encounter_index + 1, ENCOUNTERS.size())
     _start_player_turn()
 
 func _start_player_turn() -> void:
@@ -133,6 +149,7 @@ func _start_player_turn() -> void:
     energy = MAX_ENERGY
     player_shield = 0
     _draw_cards(HAND_SIZE)
+    turn_started.emit(turn)
     _set_phase("player_turn")
 
 func _draw_cards(count: int) -> void:
@@ -175,6 +192,7 @@ func _play_card(hand_index: int, expected_id: String = "") -> String:
         return "Not enough energy for %s (cost %d, energy %d)." % [card["name"], card["cost"], energy]
 
     energy -= card["cost"]
+    card_played.emit(card_id, hand_index)
     hand.remove_at(hand_index)
     discard_pile.append(card_id)
     for i in card.get("hits", 1):
@@ -182,10 +200,11 @@ func _play_card(hand_index: int, expected_id: String = "") -> String:
             _damage_enemy(card["damage"])
     if card.has("shield"):
         player_shield += card["shield"]
+        shield_gained.emit("player", card["shield"])
     if card.has("burn"):
         enemy["burn"] += card["burn"]
     if card.has("heal"):
-        player_hp = min(PLAYER_MAX_HP, player_hp + card["heal"])
+        _heal_player(card["heal"])
     if card.has("draw"):
         _draw_cards(card["draw"])
     _log_message("Game: Played %s." % card["name"])
@@ -198,6 +217,12 @@ func _damage_enemy(amount: int) -> void:
     var absorbed = min(enemy["shield"], amount)
     enemy["shield"] -= absorbed
     enemy["hp"] = max(0, enemy["hp"] - (amount - absorbed))
+    damage_dealt.emit("enemy", amount - absorbed, absorbed, enemy["hp"], "card")
+
+func _heal_player(amount: int) -> void:
+    var before = player_hp
+    player_hp = min(PLAYER_MAX_HP, player_hp + amount)
+    healed.emit("player", player_hp - before)
 
 func _end_turn() -> String:
     if phase != "player_turn":
@@ -207,7 +232,9 @@ func _end_turn() -> String:
 
     # Enemy turn: burn ticks first and ignores shield.
     if enemy["burn"] > 0:
+        var hp_before = enemy["hp"]
         enemy["hp"] = max(0, enemy["hp"] - enemy["burn"])
+        damage_dealt.emit("enemy", hp_before - enemy["hp"], 0, enemy["hp"], "burn")
         _log_message("Game: %s takes %d burn damage." % [enemy["name"], enemy["burn"]])
         enemy["burn"] -= 1
         if enemy["hp"] <= 0:
@@ -216,14 +243,18 @@ func _end_turn() -> String:
 
     enemy["shield"] = 0
     var intent = _current_intent()
+    enemy_acted.emit(intent)
     match intent["type"]:
         "attack":
             var absorbed = min(player_shield, intent["value"])
+            var hp_before = player_hp
             player_shield -= absorbed
             player_hp = max(0, player_hp - (intent["value"] - absorbed))
+            damage_dealt.emit("player", hp_before - player_hp, absorbed, player_hp, "attack")
             _log_message("Game: %s attacks for %d (%d blocked)." % [enemy["name"], intent["value"], absorbed])
         "defend":
             enemy["shield"] += intent["value"]
+            shield_gained.emit("enemy", intent["value"])
             _log_message("Game: %s gains %d shield." % [enemy["name"], intent["value"]])
         "buff":
             enemy["strength"] += intent["value"]
@@ -233,6 +264,7 @@ func _end_turn() -> String:
     if player_hp <= 0:
         result = "lost"
         _log_message("Game: You were defeated.")
+        fight_ended.emit(enemy["name"], false)
         _set_phase("game_over")
     else:
         _start_player_turn()
@@ -240,6 +272,7 @@ func _end_turn() -> String:
 
 func _win_encounter() -> void:
     _log_message("Game: %s is defeated!" % enemy["name"])
+    fight_ended.emit(enemy["name"], true)
     hand = []
     encounter_index += 1
     if encounter_index >= ENCOUNTERS.size():
@@ -247,7 +280,7 @@ func _win_encounter() -> void:
         _log_message("Game: You cleared every fight. Victory!")
         _set_phase("game_over")
         return
-    player_hp = min(PLAYER_MAX_HP, player_hp + HEAL_BETWEEN_FIGHTS)
+    _heal_player(HEAL_BETWEEN_FIGHTS)
     reward_choices = []
     var pool = REWARD_POOL.duplicate()
     _shuffle(pool)
