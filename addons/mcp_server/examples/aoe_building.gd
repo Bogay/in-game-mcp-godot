@@ -12,6 +12,7 @@ var spawn_queue: Array[String] = []
 var spawn_progress: float = 0.0
 
 var p_color: Color = Color(0.8, 0.8, 0.8)
+var mold_body: Control = null # Set by the optional Mold skin; then _draw() skips the static body.
 
 func _ready() -> void:
 	add_to_group("aoe_buildings")
@@ -22,10 +23,15 @@ func _ready() -> void:
 		p_color = main.players[owner_id]["color"]
 
 func _process(_delta: float) -> void:
+	if mold_body:
+		# Construction sites show a faded Mold body until finished.
+		mold_body.modulate.a = 0.45 if is_under_construction else 1.0
 	queue_redraw()
 
 func _draw() -> void:
-	if building_type == "town_center":
+	if mold_body:
+		pass
+	elif building_type == "town_center":
 		# TC Keep structure
 		# Towers
 		draw_rect(Rect2(Vector2(-32, -32), Vector2(16, 64)), Color(0.5, 0.5, 0.53), true) # Left

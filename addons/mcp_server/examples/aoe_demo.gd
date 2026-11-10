@@ -6,6 +6,11 @@ extends Node2D
 #   1: Agent 1 (Red)
 #   2: Agent 2 (Green)
 
+# Optional MoldGodot visuals; plain visuals are used when Mold is not installed.
+const MoldSkins = preload("res://addons/mcp_server/examples/mold_skins/mold_skins.gd")
+const MOLD_SKIN_PATH = "res://addons/mcp_server/examples/mold_skins/aoe_mold_skin.gd"
+var mold_skin = null # Duck-typed; see mold_skins/aoe_mold_skin.gd
+
 # --- Game State & Player Resources ---
 var players = {
 	0: { "name": "Human", "wood": 300, "gold": 300, "food": 300, "pop": 0, "cap": 10, "color": Color(0.23, 0.53, 1.0) }, # Blue
@@ -79,7 +84,8 @@ func _ready() -> void:
 	unit_container.name = "Units"
 	add_child(unit_container)
 	
-	# 4. Populate Resources
+	# 4. Populate Resources (load the Mold skin first so every entity gets it)
+	mold_skin = MoldSkins.create_skin(MOLD_SKIN_PATH)
 	_spawn_initial_resources()
 	
 	# 5. Spawn Player Starting Entities (Town Center + 3 Villagers)
@@ -455,6 +461,8 @@ func _spawn_resource_internal(type: String, pos: Vector2) -> AoEResource:
 	next_entity_id += 1
 	res.name = "Resource_%s_%d" % [type.capitalize(), res.resource_id]
 	resource_container.add_child(res)
+	if mold_skin:
+		mold_skin.decorate_resource(res)
 	return res
 
 func _spawn_building_internal(owner_id: int, type: String, pos: Vector2, is_construction: bool = false) -> AoEBuilding:
@@ -477,7 +485,9 @@ func _spawn_building_internal(owner_id: int, type: String, pos: Vector2, is_cons
 	next_entity_id += 1
 	bld.name = "Building_%s_P%d_%d" % [type.capitalize(), owner_id, bld.building_id]
 	building_container.add_child(bld)
-	
+	if mold_skin:
+		mold_skin.decorate_building(bld)
+
 	# Instantly recalculate limits
 	_recalculate_population()
 	return bld
@@ -505,7 +515,9 @@ func _spawn_unit_internal(owner_id: int, type: String, pos: Vector2) -> AoEUnit:
 	next_entity_id += 1
 	unit.name = "Unit_%s_P%d_%d" % [type.capitalize(), owner_id, unit.unit_id]
 	unit_container.add_child(unit)
-	
+	if mold_skin:
+		mold_skin.decorate_unit(unit)
+
 	# Recalculate limits
 	_recalculate_population()
 	return unit
@@ -916,6 +928,8 @@ func _setup_ui() -> void:
 	log_text.add_theme_color_override("default_color", Color(0.7, 0.9, 0.7))
 	log_text.add_theme_font_size_override("normal_font_size", 10)
 	layout.add_child(log_text)
+	if mold_skin:
+		layout.add_child(MoldSkins.make_credit_label())
 
 func _update_ui_displays() -> void:
 	# 1. Update Grid Content

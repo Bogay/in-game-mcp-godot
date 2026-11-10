@@ -18,6 +18,7 @@ var cargo_amount: float = 0.0
 var max_cargo: float = 10.0
 
 var p_color: Color = Color(0.8, 0.8, 0.8)
+var mold_body: Control = null # Set by the optional Mold skin; then _draw() skips the static body.
 
 func _ready() -> void:
 	add_to_group("aoe_units")
@@ -40,16 +41,18 @@ func _draw() -> void:
 		draw_arc(Vector2.ZERO, radius + 5.0, 0.0, TAU, 16, Color(1.0, 1.0, 1.0, 0.85), 1.5)
 		
 	# Draw Unit Body
-	draw_circle(Vector2.ZERO, radius, p_color)
-	
+	if not mold_body:
+		draw_circle(Vector2.ZERO, radius, p_color)
+
 	# Class customizations
 	if unit_type == "villager":
-		# Black outline
-		draw_arc(Vector2.ZERO, radius, 0.0, TAU, 12, Color(0.1, 0.1, 0.1), 1.2)
-		# Straw Hat (yellow dome & brim)
-		draw_circle(Vector2(0, -3), 5.5, Color(0.85, 0.75, 0.4))
-		draw_line(Vector2(-6, -2), Vector2(6, -2), Color(0.7, 0.6, 0.3), 1.5)
-		
+		if not mold_body:
+			# Black outline
+			draw_arc(Vector2.ZERO, radius, 0.0, TAU, 12, Color(0.1, 0.1, 0.1), 1.2)
+			# Straw Hat (yellow dome & brim)
+			draw_circle(Vector2(0, -3), 5.5, Color(0.85, 0.75, 0.4))
+			draw_line(Vector2(-6, -2), Vector2(6, -2), Color(0.7, 0.6, 0.3), 1.5)
+
 		# Tool based on task state
 		var tool_color = Color(0.75, 0.75, 0.8)
 		if state == "gathering":
@@ -67,16 +70,17 @@ func _draw() -> void:
 			draw_rect(Rect2(Vector2(8, -7), Vector2(4, 3)), Color(0.35, 0.35, 0.38), true)
 			
 	else: # Soldier
-		# Iron Helmet
-		draw_circle(Vector2(0, -3), 6.5, Color(0.7, 0.7, 0.75))
-		draw_arc(Vector2.ZERO, radius, 0.0, TAU, 12, Color(0.2, 0.2, 0.2), 1.2)
-		# Helmet Plume matching owner color
-		draw_circle(Vector2(0, -8), 2.5, p_color)
-		
-		# Shield on left side
-		draw_circle(Vector2(-7, 2), 5.0, Color(0.7, 0.7, 0.75))
-		draw_circle(Vector2(-7, 2), 3.0, p_color)
-		
+		if not mold_body:
+			# Iron Helmet
+			draw_circle(Vector2(0, -3), 6.5, Color(0.7, 0.7, 0.75))
+			draw_arc(Vector2.ZERO, radius, 0.0, TAU, 12, Color(0.2, 0.2, 0.2), 1.2)
+			# Helmet Plume matching owner color
+			draw_circle(Vector2(0, -8), 2.5, p_color)
+
+			# Shield on left side
+			draw_circle(Vector2(-7, 2), 5.0, Color(0.7, 0.7, 0.75))
+			draw_circle(Vector2(-7, 2), 3.0, p_color)
+
 		# Sword pointing right
 		var sword_pos = Vector2(6, 2)
 		var sword_target = Vector2(14, -4)

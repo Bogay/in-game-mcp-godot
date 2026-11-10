@@ -7,6 +7,10 @@ extends Control
 # notifications/resources/list_changed and the client sees the new page.
 # The seed story leaves some choices pointing at unwritten nodes on purpose.
 
+# Optional MoldGodot visuals; plain visuals are used when Mold is not installed.
+const MoldSkins = preload("res://addons/mcp_server/examples/mold_skins/mold_skins.gd")
+const MOLD_SKIN_PATH = "res://addons/mcp_server/examples/mold_skins/visual_novel_mold_skin.gd"
+
 const START_NODE = "start"
 const MAX_NODES = 60 # Caps the resource list so it cannot flood the client context.
 const MAX_CHOICES = 4
@@ -57,11 +61,16 @@ var choice_box: VBoxContainer
 var stats_label: Label
 var log_text: RichTextLabel
 var shown_id: String = ""
+var dialogue_box: PanelContainer
+var mold_skin = null # Duck-typed; see mold_skins/visual_novel_mold_skin.gd
 
 func _ready() -> void:
     id_regex.compile("^[a-z0-9_]{1,40}$")
     _load_seed_story()
+    mold_skin = MoldSkins.create_skin(MOLD_SKIN_PATH)
     _setup_ui()
+    if mold_skin:
+        mold_skin.setup(self, dialogue_box)
     MCPServer.tool_called.connect(_on_mcp_tool_called)
     _register_mcp_capabilities()
     _log_message("System: Story ready with %d nodes. Ask the AI to write the missing scenes." % nodes.size())
@@ -512,6 +521,7 @@ func _setup_ui() -> void:
     box_style.set_content_margin_all(16)
     box.add_theme_stylebox_override("panel", box_style)
     stage.add_child(box)
+    dialogue_box = box
 
     var box_content = VBoxContainer.new()
     box_content.add_theme_constant_override("separation", 8)
@@ -560,6 +570,8 @@ func _setup_ui() -> void:
     log_text.scroll_following = true
     log_text.add_theme_font_size_override("normal_font_size", 12)
     sidebar.add_child(log_text)
+    if mold_skin:
+        sidebar.add_child(MoldSkins.make_credit_label())
 
 func _refresh_ui() -> void:
     if text_label == null:
@@ -569,8 +581,13 @@ func _refresh_ui() -> void:
     var color = Color.html(speaker["color"])
 
     portrait.visible = speaker["name"] != ""
-    portrait.color = color
     portrait_letter.text = speaker["name"].substr(0, 1)
+    if mold_skin:
+        mold_skin.show_speaker(node["speaker"], speaker)
+        # The lighthouse lamp comes back on when a branch reaches an ending.
+        mold_skin.set_lamp_lit(node["choices"].is_empty())
+    else:
+        portrait.color = color
     # Narration has no speaker: hide the name line instead of showing a placeholder.
     speaker_label.visible = speaker["name"] != ""
     speaker_label.text = speaker["name"]

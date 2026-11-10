@@ -63,6 +63,7 @@ res://
         ├── card_battle_demo.gd      # Card battle rules, phase tool swaps & MCP App table
         ├── visual_novel_demo.tscn   # Visual novel scene (AI co-writer)
         ├── visual_novel_demo.gd     # Story graph, per-node resources & writing tools
+        ├── mold_skins/              # Optional MoldGodot visuals (Mold itself is not included)
         ├── conformance_test_runner.tscn # Headless conformance test helper scene
         └── conformance_test_runner.gd # Mock tools/prompts provider for validation
 ```
@@ -99,6 +100,19 @@ A short mystery ("The Dark Lamp at Gull Point") where the AI acts as a co-writer
 - **Manual controls:** Click choices to read the story. Choices that point at unwritten scenes show as "not written yet".
 - **AI hooks:** Read and play the story (`vn_get_current`, `vn_choose`, `vn_jump`), list nodes with pagination (`vn_list_nodes`, which also returns `missing_targets`), and write new content (`vn_write_node`, `vn_add_choice`, `vn_add_character`). Seed nodes cannot be overwritten.
 - **Resources:** Each story node is a resource (`vn://node/<id>`), so writing a node sends `notifications/resources/list_changed`. Also `vn://characters` and `vn://writing-guide`. The story is capped at 60 nodes to protect the context window.
+
+### Optional: MoldGodot visuals
+
+The card battler, visual novel, and AoE demos can draw their art with [Mold](https://dkliao.itch.io/mold), a real-time vector graphics library for Godot by DK Liao (Chosen Concept). Without Mold, the demos run with their plain built-in visuals. The MCP tools work the same either way.
+
+Mold is **not included in this repository**. Its non-commercial license does not allow redistributing the source, so every user must get their own copy:
+
+1. Download the non-commercial GDScript version from https://dkliao.itch.io/mold. Mold needs Godot 4.7 or newer.
+2. Extract **only** the `addons/mold/` folder into this project. Do not extract `examples/`: it would land at `res://examples/`, which is not git-ignored.
+3. Open the project in the Godot editor once, so Godot imports Mold's shaders and registers its classes.
+4. Run a demo. The sidebar then credits Mold, and the log prints `[Mold Skins] Using Mold visuals`.
+
+`addons/mold/` and `MoldGodot-*.zip` are listed in `.gitignore`, so they are never committed. Read Mold's own `LICENSE.md` before you use it. The skin scripts in `examples/mold_skins/` are this project's own code.
 
 ---
 

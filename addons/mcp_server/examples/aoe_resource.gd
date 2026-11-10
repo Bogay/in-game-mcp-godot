@@ -6,6 +6,7 @@ var resource_id: int
 var resource_type: String # "tree", "gold_mine", "berry_bush"
 var amount: float
 var max_amount: float
+var mold_body: Control = null # Set by the optional Mold skin; then _draw() skips the static body.
 
 func _ready() -> void:
 	add_to_group("aoe_resources")
@@ -15,7 +16,9 @@ func _process(_delta: float) -> void:
 
 func _draw() -> void:
 	# Draw centered at Vector2.ZERO
-	if resource_type == "gold_mine":
+	if mold_body:
+		pass
+	elif resource_type == "gold_mine":
 		# Draw rocky grey outcrop
 		_draw_polygon_node(Vector2.ZERO, 16.0, 5, Color(0.42, 0.42, 0.45))
 		# Draw gold nuggets inside

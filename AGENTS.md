@@ -83,6 +83,14 @@ The server utilizes a decoupled architecture routing requests to specialized reg
   * The server provides safety fallback normalization on registry paths to guarantee conformance for empty or partial user-provided schemas.
   * Run the conformance suite locally with `./run_conformance_tests.sh` to ensure any changes are fully compliant before submitting.
 
+### E. Optional MoldGodot Visuals (Never Redistribute)
+* **Constraint:** [Mold](https://dkliao.itch.io/mold) is a non-commercial, proprietary library. Its license forbids distributing its source, its examples, or anything derived from them.
+* **Standard:**
+  * Never commit `addons/mold/`, the Mold zip, or code copied or adapted from Mold's examples. Write all Mold drawing code from scratch.
+  * Demos must run without Mold. Only `examples/mold_skins/mold_skins.gd` may load a skin script, at runtime. Never `preload` a skin, and never use a Mold class name in a demo script.
+  * Skin scripts have no `class_name`. Demos call them through duck-typed methods and keep their plain visuals as the fallback.
+  * When Mold is loaded, show its credit in game (`MoldSkins.make_credit_label()`).
+
 ---
 
 ## 5. Directory & File Structure
@@ -130,6 +138,11 @@ res://
             ├── card_battle_demo.gd        # Phase-scoped tools & MCP App card table
             ├── visual_novel_demo.tscn     # Visual novel scene (AI co-writer)
             ├── visual_novel_demo.gd       # Story graph, per-node resources & writing tools
+            ├── mold_skins/                # Optional MoldGodot visuals, loaded only when addons/mold/ exists
+            │   ├── mold_skins.gd          # Loader, availability check & in-game credit
+            │   ├── card_battle_mold_skin.gd
+            │   ├── visual_novel_mold_skin.gd
+            │   └── aoe_mold_skin.gd
             ├── conformance_test_runner.tscn # Conformance testing scene
             └── conformance_test_runner.gd # Conformance mock implementations
 ```

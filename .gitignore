@@ -1,6 +1,11 @@
 # Godot-specific files
 .godot/
 bin/
+
+# MoldGodot is non-commercial and must not be redistributed from this repo.
+# Get it from https://dkliao.itch.io/mold and extract it locally.
+addons/mold/
+MoldGodot-*.zip
 *.translation
 
 # Mono-specific files

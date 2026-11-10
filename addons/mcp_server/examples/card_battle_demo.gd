@@ -7,6 +7,10 @@ extends Control
 # notifications/tools/list_changed so the client re-discovers the tools.
 # A human can play the same game with the mouse at the same time.
 
+# Optional MoldGodot visuals; plain visuals are used when Mold is not installed.
+const MoldSkins = preload("res://addons/mcp_server/examples/mold_skins/mold_skins.gd")
+const MOLD_SKIN_PATH = "res://addons/mcp_server/examples/mold_skins/card_battle_mold_skin.gd"
+
 const UI_URI = "ui://cards/table"
 const CATALOG_URI = "cards://catalog"
 const DECK_URI = "cards://deck"
@@ -63,6 +67,7 @@ var enemy: Dictionary = {}
 var reward_choices: Array = []
 var rng := RandomNumberGenerator.new()
 var registered_phase_tools: Array = []
+var mold_skin = null # Duck-typed; see mold_skins/card_battle_mold_skin.gd
 
 # --- UI Controls ---
 var enemy_label: RichTextLabel
@@ -78,7 +83,10 @@ var log_text: RichTextLabel
 
 func _ready() -> void:
     rng.randomize()
+    mold_skin = MoldSkins.create_skin(MOLD_SKIN_PATH)
     _setup_ui()
+    if mold_skin:
+        mold_skin.setup(self)
     MCPServer.tool_called.connect(_on_mcp_tool_called)
     _register_static_mcp_capabilities()
     _log_message("System: Lantern Duel ready. Connect an MCP client and call cards_get_state.")
@@ -680,6 +688,8 @@ func _setup_ui() -> void:
     log_text.scroll_following = true
     log_text.add_theme_font_size_override("normal_font_size", 12)
     sidebar.add_child(log_text)
+    if mold_skin:
+        sidebar.add_child(MoldSkins.make_credit_label())
 
 func _make_rich_label(min_height: float) -> RichTextLabel:
     var label = RichTextLabel.new()
@@ -698,8 +708,11 @@ func _refresh_ui() -> void:
             enemy["name"], encounter_index, ENCOUNTERS.size(), HEAL_BETWEEN_FIGHTS]
         enemy_figure.visible = true
         enemy_hp_bar.visible = false
-        enemy_figure.color = Color(enemy["color"]).darkened(0.6)
         enemy_letter.text = enemy["name"].substr(0, 1)
+        if mold_skin:
+            mold_skin.update_enemy(enemy, phase, {})
+        else:
+            enemy_figure.color = Color(enemy["color"]).darkened(0.6)
     elif phase == "player_turn":
         var intent = _current_intent()
         var intent_text = "\nNext intent: [b]%s %d[/b]" % [intent["type"], intent["value"]]
@@ -708,10 +721,13 @@ func _refresh_ui() -> void:
             enemy["hp"], enemy["max_hp"], enemy["shield"], enemy["burn"], enemy["strength"], intent_text]
         enemy_figure.visible = true
         enemy_hp_bar.visible = true
-        enemy_figure.color = Color(enemy["color"])
         enemy_letter.text = enemy["name"].substr(0, 1)
         enemy_hp_bar.max_value = enemy["max_hp"]
         enemy_hp_bar.value = enemy["hp"]
+        if mold_skin:
+            mold_skin.update_enemy(enemy, phase, intent)
+        else:
+            enemy_figure.color = Color(enemy["color"])
     else:
         var banner = "[color=#8fd19e]Victory! Every fight is cleared.[/color]" if result == "won" else "[color=#e07a7a]Defeated.[/color]"
         enemy_label.text = "[font_size=26]%s[/font_size]" % banner
@@ -721,9 +737,10 @@ func _refresh_ui() -> void:
     player_label.text = "[font_size=20][color=#f5c46b]You[/color][/font_size]   HP %d/%d   Shield %d   Energy %d/%d   Draw %d   Discard %d   Deck %d" % [
         player_hp, PLAYER_MAX_HP, player_shield, energy, MAX_ENERGY, draw_pile.size(), discard_pile.size(), deck.size()]
 
-    for child in hand_box.get_children():
-        child.queue_free()
-    for child in action_box.get_children():
+    # Detach before freeing: the old cards leave the tree (and release their Mold
+    # resources) before the new cards are created, not at the end of the frame.
+    for child in hand_box.get_children() + action_box.get_children():
+        child.get_parent().remove_child(child)
         child.queue_free()
 
     match phase:
@@ -732,6 +749,8 @@ func _refresh_ui() -> void:
                 var card: Dictionary = CARDS[hand[i]]
                 var btn = _make_card_button(card)
                 btn.disabled = card["cost"] > energy
+                if mold_skin:
+                    mold_skin.decorate_card(btn, card, not btn.disabled)
                 btn.pressed.connect(_on_human_play.bind(i))
                 hand_box.add_child(btn)
             var end_btn = Button.new()
@@ -741,6 +760,8 @@ func _refresh_ui() -> void:
         "reward":
             for i in reward_choices.size():
                 var btn = _make_card_button(CARDS[reward_choices[i]])
+                if mold_skin:
+                    mold_skin.decorate_card(btn, CARDS[reward_choices[i]], true)
                 btn.pressed.connect(func(): _human_action(_choose_reward(i)))
                 hand_box.add_child(btn)
             var skip_btn = Button.new()
