@@ -1,0 +1,801 @@
+extends Control
+
+# Turn-based card battler ("Lantern Duel") showing phase-scoped MCP tools.
+# The tool list follows the game phase: cards_play_card / cards_end_turn exist
+# only on the player's turn, cards_choose_reward only after a won fight, and
+# cards_new_run only when the run is over. Each swap sends
+# notifications/tools/list_changed so the client re-discovers the tools.
+# A human can play the same game with the mouse at the same time.
+
+const UI_URI = "ui://cards/table"
+const CATALOG_URI = "cards://catalog"
+const DECK_URI = "cards://deck"
+
+const ALWAYS_TOOLS = ["cards_get_state"]
+const PHASE_TOOLS = {
+    "player_turn": ["cards_play_card", "cards_end_turn"],
+    "reward": ["cards_choose_reward"],
+    "game_over": ["cards_new_run"],
+}
+const ALL_PHASE_TOOLS = ["cards_play_card", "cards_end_turn", "cards_choose_reward", "cards_new_run"]
+
+const MAX_ENERGY = 3
+const HAND_SIZE = 5
+const PLAYER_MAX_HP = 50
+const HEAL_BETWEEN_FIGHTS = 8
+const REWARD_CHOICES = 3
+
+const CARDS = {
+    "spark": { "name": "Spark", "cost": 1, "text": "Deal 6 damage.", "damage": 6 },
+    "ward": { "name": "Ward", "cost": 1, "text": "Gain 5 shield.", "shield": 5 },
+    "flare": { "name": "Flare", "cost": 2, "text": "Deal 5 damage. Apply 3 Burn.", "damage": 5, "burn": 3 },
+    "kindle": { "name": "Kindle", "cost": 0, "text": "Draw 2 cards.", "draw": 2 },
+    "ember_rain": { "name": "Ember Rain", "cost": 2, "text": "Deal 4 damage 3 times.", "damage": 4, "hits": 3 },
+    "mirror_glass": { "name": "Mirror Glass", "cost": 1, "text": "Gain 4 shield. Deal 3 damage.", "shield": 4, "damage": 3 },
+    "second_wind": { "name": "Second Wind", "cost": 1, "text": "Heal 4 HP.", "heal": 4 },
+}
+const STARTER_DECK = ["spark", "spark", "spark", "spark", "spark", "ward", "ward", "ward", "ward", "flare"]
+const REWARD_POOL = ["flare", "kindle", "ember_rain", "mirror_glass", "second_wind"]
+
+# Enemies repeat their intent pattern. "buff" adds strength to later attacks.
+const ENCOUNTERS = [
+    { "name": "Moth Swarm", "hp": 22, "color": "#b9a6d9", "pattern": [
+        { "type": "attack", "value": 5 }, { "type": "attack", "value": 7 }] },
+    { "name": "Ash Golem", "hp": 38, "color": "#a08a78", "pattern": [
+        { "type": "defend", "value": 8 }, { "type": "attack", "value": 10 }, { "type": "attack", "value": 6 }] },
+    { "name": "Umbral Warden", "hp": 55, "color": "#6f7fc9", "pattern": [
+        { "type": "attack", "value": 8 }, { "type": "buff", "value": 3 }, { "type": "attack", "value": 12 }] },
+]
+
+# --- Game State ---
+var phase: String = ""
+var result: String = "" # "won" or "lost" once phase is game_over
+var turn: int = 0
+var player_hp: int = PLAYER_MAX_HP
+var player_shield: int = 0
+var energy: int = 0
+var deck: Array = [] # master deck (card ids), kept between fights
+var draw_pile: Array = []
+var discard_pile: Array = []
+var hand: Array = []
+var encounter_index: int = 0
+var enemy: Dictionary = {}
+var reward_choices: Array = []
+var rng := RandomNumberGenerator.new()
+var registered_phase_tools: Array = []
+
+# --- UI Controls ---
+var enemy_label: RichTextLabel
+var enemy_figure: ColorRect
+var enemy_letter: Label
+var enemy_hp_bar: ProgressBar
+var player_label: RichTextLabel
+var hand_box: HFlowContainer
+var action_box: HBoxContainer
+var phase_label: Label
+var tools_label: Label
+var log_text: RichTextLabel
+
+func _ready() -> void:
+    rng.randomize()
+    _setup_ui()
+    MCPServer.tool_called.connect(_on_mcp_tool_called)
+    _register_static_mcp_capabilities()
+    _log_message("System: Lantern Duel ready. Connect an MCP client and call cards_get_state.")
+    _start_run()
+
+func _exit_tree() -> void:
+    for tool_name in ALWAYS_TOOLS + ALL_PHASE_TOOLS:
+        MCPServer.unregister_tool_name(tool_name)
+    for uri in [UI_URI, CATALOG_URI, DECK_URI]:
+        MCPServer.unregister_resource_uri(uri)
+
+# --- Game Rules ---
+func _start_run() -> void:
+    deck = STARTER_DECK.duplicate()
+    player_hp = PLAYER_MAX_HP
+    encounter_index = 0
+    result = ""
+    _log_message("Game: New run started.")
+    _start_encounter()
+
+func _start_encounter() -> void:
+    var data: Dictionary = ENCOUNTERS[encounter_index]
+    enemy = {
+        "name": data["name"],
+        "color": data["color"],
+        "hp": data["hp"],
+        "max_hp": data["hp"],
+        "shield": 0,
+        "burn": 0,
+        "strength": 0,
+        "intent_index": 0,
+    }
+    draw_pile = deck.duplicate()
+    _shuffle(draw_pile)
+    discard_pile = []
+    hand = []
+    turn = 0
+    _log_message("Game: Fight %d/%d vs %s." % [encounter_index + 1, ENCOUNTERS.size(), enemy["name"]])
+    _start_player_turn()
+
+func _start_player_turn() -> void:
+    turn += 1
+    energy = MAX_ENERGY
+    player_shield = 0
+    _draw_cards(HAND_SIZE)
+    _set_phase("player_turn")
+
+func _draw_cards(count: int) -> void:
+    for i in count:
+        if draw_pile.is_empty():
+            draw_pile = discard_pile
+            discard_pile = []
+            _shuffle(draw_pile)
+        if draw_pile.is_empty():
+            return
+        hand.append(draw_pile.pop_back())
+
+func _shuffle(pile: Array) -> void:
+    # Use our own RNG so a run can be seeded later for reproducible AI tests.
+    for i in range(pile.size() - 1, 0, -1):
+        var j = rng.randi_range(0, i)
+        var tmp = pile[i]
+        pile[i] = pile[j]
+        pile[j] = tmp
+
+func _current_intent() -> Dictionary:
+    var pattern: Array = ENCOUNTERS[encounter_index]["pattern"]
+    var intent: Dictionary = pattern[enemy["intent_index"] % pattern.size()].duplicate()
+    if intent["type"] == "attack":
+        intent["value"] += enemy["strength"]
+    return intent
+
+# Returns an error string, or "" when the card was played.
+# expected_id guards against stale indices: indices shift after every play.
+func _play_card(hand_index: int, expected_id: String = "") -> String:
+    if phase != "player_turn":
+        return "You can only play cards on your turn (phase is '%s')." % phase
+    if hand_index < 0 or hand_index >= hand.size():
+        return "hand_index %d is out of range (hand has %d cards)." % [hand_index, hand.size()]
+    var card_id: String = hand[hand_index]
+    if expected_id != "" and expected_id != card_id:
+        return "Card at hand_index %d is '%s', not '%s'. The hand changed; re-read it." % [hand_index, card_id, expected_id]
+    var card: Dictionary = CARDS[card_id]
+    if card["cost"] > energy:
+        return "Not enough energy for %s (cost %d, energy %d)." % [card["name"], card["cost"], energy]
+
+    energy -= card["cost"]
+    hand.remove_at(hand_index)
+    discard_pile.append(card_id)
+    for i in card.get("hits", 1):
+        if card.has("damage"):
+            _damage_enemy(card["damage"])
+    if card.has("shield"):
+        player_shield += card["shield"]
+    if card.has("burn"):
+        enemy["burn"] += card["burn"]
+    if card.has("heal"):
+        player_hp = min(PLAYER_MAX_HP, player_hp + card["heal"])
+    if card.has("draw"):
+        _draw_cards(card["draw"])
+    _log_message("Game: Played %s." % card["name"])
+
+    if enemy["hp"] <= 0:
+        _win_encounter()
+    return ""
+
+func _damage_enemy(amount: int) -> void:
+    var absorbed = min(enemy["shield"], amount)
+    enemy["shield"] -= absorbed
+    enemy["hp"] = max(0, enemy["hp"] - (amount - absorbed))
+
+func _end_turn() -> String:
+    if phase != "player_turn":
+        return "You can only end the turn during your turn (phase is '%s')." % phase
+    discard_pile.append_array(hand)
+    hand = []
+
+    # Enemy turn: burn ticks first and ignores shield.
+    if enemy["burn"] > 0:
+        enemy["hp"] = max(0, enemy["hp"] - enemy["burn"])
+        _log_message("Game: %s takes %d burn damage." % [enemy["name"], enemy["burn"]])
+        enemy["burn"] -= 1
+        if enemy["hp"] <= 0:
+            _win_encounter()
+            return ""
+
+    enemy["shield"] = 0
+    var intent = _current_intent()
+    match intent["type"]:
+        "attack":
+            var absorbed = min(player_shield, intent["value"])
+            player_shield -= absorbed
+            player_hp = max(0, player_hp - (intent["value"] - absorbed))
+            _log_message("Game: %s attacks for %d (%d blocked)." % [enemy["name"], intent["value"], absorbed])
+        "defend":
+            enemy["shield"] += intent["value"]
+            _log_message("Game: %s gains %d shield." % [enemy["name"], intent["value"]])
+        "buff":
+            enemy["strength"] += intent["value"]
+            _log_message("Game: %s grows stronger (+%d attack)." % [enemy["name"], intent["value"]])
+    enemy["intent_index"] += 1
+
+    if player_hp <= 0:
+        result = "lost"
+        _log_message("Game: You were defeated.")
+        _set_phase("game_over")
+    else:
+        _start_player_turn()
+    return ""
+
+func _win_encounter() -> void:
+    _log_message("Game: %s is defeated!" % enemy["name"])
+    hand = []
+    encounter_index += 1
+    if encounter_index >= ENCOUNTERS.size():
+        result = "won"
+        _log_message("Game: You cleared every fight. Victory!")
+        _set_phase("game_over")
+        return
+    player_hp = min(PLAYER_MAX_HP, player_hp + HEAL_BETWEEN_FIGHTS)
+    reward_choices = []
+    var pool = REWARD_POOL.duplicate()
+    _shuffle(pool)
+    reward_choices = pool.slice(0, REWARD_CHOICES)
+    _set_phase("reward")
+
+func _choose_reward(choice_index: int) -> String:
+    if phase != "reward":
+        return "There is no reward to choose (phase is '%s')." % phase
+    if choice_index >= reward_choices.size():
+        return "choice_index %d is out of range (%d choices)." % [choice_index, reward_choices.size()]
+    if choice_index >= 0:
+        deck.append(reward_choices[choice_index])
+        _log_message("Game: Added %s to the deck." % CARDS[reward_choices[choice_index]]["name"])
+    else:
+        _log_message("Game: Skipped the reward.")
+    reward_choices = []
+    _start_encounter()
+    return ""
+
+func _set_phase(new_phase: String) -> void:
+    phase = new_phase
+    # Swap tools after the current tool call has returned, not in the middle of it.
+    call_deferred("_sync_phase_tools")
+    call_deferred("_refresh_ui")
+
+# --- Phase-Scoped Tool Registry ---
+func _sync_phase_tools() -> void:
+    var wanted: Array = PHASE_TOOLS.get(phase, [])
+    var changed := false
+    for tool_name in registered_phase_tools.duplicate():
+        if not wanted.has(tool_name):
+            MCPServer.unregister_tool_name(tool_name)
+            registered_phase_tools.erase(tool_name)
+            changed = true
+    for tool_name in wanted:
+        if not registered_phase_tools.has(tool_name):
+            _register_phase_tool(tool_name)
+            registered_phase_tools.append(tool_name)
+            changed = true
+    if changed:
+        _log_message("MCP: tools/list_changed -> %s" % ", ".join(ALWAYS_TOOLS + registered_phase_tools))
+    _refresh_tools_label()
+
+func _register_phase_tool(tool_name: String) -> void:
+    var ui_meta = { "ui": { "resourceUri": UI_URI } }
+    match tool_name:
+        "cards_play_card":
+            MCPServer.register_function(
+                "cards_play_card",
+                "Plays one card from your hand. Only available on your turn. Costs energy; read the hand from cards_get_state.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "hand_index": { "type": "integer", "minimum": 0, "description": "0-based index of the card in the current hand" },
+                        "card_id": { "type": "string", "description": "Optional. The card id you expect at hand_index; the call fails if the hand changed." }
+                    },
+                    "required": ["hand_index"]
+                },
+                _on_play_card,
+                ui_meta
+            )
+        "cards_end_turn":
+            MCPServer.register_function(
+                "cards_end_turn",
+                "Ends your turn. Unplayed cards are discarded, the enemy acts on its shown intent, then you draw a new hand.",
+                { "type": "object", "properties": {}, "required": [] },
+                _on_end_turn,
+                ui_meta
+            )
+        "cards_choose_reward":
+            MCPServer.register_function(
+                "cards_choose_reward",
+                "After a won fight, adds one offered card to your deck (or skips with -1) and starts the next fight.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "choice_index": { "type": "integer", "minimum": -1, "description": "0-based index into reward_choices, or -1 to skip" }
+                    },
+                    "required": ["choice_index"]
+                },
+                _on_choose_reward,
+                ui_meta
+            )
+        "cards_new_run":
+            MCPServer.register_function(
+                "cards_new_run",
+                "Starts a new run with the starter deck. Only available when the run is over.",
+                { "type": "object", "properties": {}, "required": [] },
+                _on_new_run
+            )
+
+func _register_static_mcp_capabilities() -> void:
+    MCPServer.register_function(
+        "cards_get_state",
+        "Returns the card battle state: phase, your HP/shield/energy, your hand, the enemy and its next intent, and which tools the current phase allows.",
+        { "type": "object", "properties": {}, "required": [] },
+        _on_get_state,
+        { "ui": { "resourceUri": UI_URI } }
+    )
+    MCPServer.register_dynamic_resource(
+        CATALOG_URI,
+        "Card Catalog",
+        "application/json",
+        "Every card in the game with cost and effect. Static.",
+        func() -> String:
+            return JSON.stringify(CARDS, "  ")
+    )
+    MCPServer.register_dynamic_resource(
+        DECK_URI,
+        "Current Deck",
+        "application/json",
+        "Card ids in the player's master deck, with counts.",
+        func() -> String:
+            var counts = {}
+            for card_id in deck:
+                counts[card_id] = counts.get(card_id, 0) + 1
+            return JSON.stringify({ "size": deck.size(), "cards": counts }, "  ")
+    )
+    MCPServer.register_dynamic_resource(
+        UI_URI,
+        "Lantern Duel Table",
+        "text/html;profile=mcp-app",
+        "Interactive card table: click cards to play them, end the turn, or pick a reward.",
+        _get_table_html
+    )
+
+# --- Tool Callback Handlers ---
+func _on_get_state(_args: Dictionary) -> Dictionary:
+    return _ok_with_state("")
+
+func _on_play_card(args: Dictionary) -> Dictionary:
+    return _respond(_play_card(int(args.get("hand_index", -1)), str(args.get("card_id", ""))), "Card played.")
+
+func _on_end_turn(_args: Dictionary) -> Dictionary:
+    return _respond(_end_turn(), "Turn ended.")
+
+func _on_choose_reward(args: Dictionary) -> Dictionary:
+    return _respond(_choose_reward(int(args.get("choice_index", -1))), "Reward resolved.")
+
+func _on_new_run(_args: Dictionary) -> Dictionary:
+    if phase != "game_over":
+        return _respond("The run is still going (phase is '%s')." % phase, "")
+    _start_run()
+    return _ok_with_state("New run started.")
+
+func _respond(error: String, success_message: String) -> Dictionary:
+    if error != "":
+        # Tell the model how to recover; its tool list may be stale.
+        return { "isError": true, "content": [{ "type": "text", "text": error + " Call cards_get_state to see the phase and available tools." }] }
+    return _ok_with_state(success_message)
+
+func _ok_with_state(message: String) -> Dictionary:
+    var payload = { "state": _state_snapshot() }
+    if message != "":
+        payload["message"] = message
+    return { "isError": false, "content": [{ "type": "text", "text": JSON.stringify(payload, "  ") }] }
+
+func _state_snapshot() -> Dictionary:
+    var hand_data = []
+    for i in hand.size():
+        var card: Dictionary = CARDS[hand[i]]
+        hand_data.append({
+            "hand_index": i,
+            "id": hand[i],
+            "name": card["name"],
+            "cost": card["cost"],
+            "text": card["text"],
+            "playable": phase == "player_turn" and card["cost"] <= energy,
+        })
+    var rewards = []
+    for i in reward_choices.size():
+        var card: Dictionary = CARDS[reward_choices[i]]
+        rewards.append({ "choice_index": i, "id": reward_choices[i], "name": card["name"], "cost": card["cost"], "text": card["text"] })
+    var state = {
+        "phase": phase,
+        "available_tools": ALWAYS_TOOLS + PHASE_TOOLS.get(phase, []),
+        "fight": "%d/%d" % [min(encounter_index + 1, ENCOUNTERS.size()), ENCOUNTERS.size()],
+        "turn": turn,
+        "player": {
+            "hp": player_hp,
+            "max_hp": PLAYER_MAX_HP,
+            "shield": player_shield,
+            "energy": energy,
+            "max_energy": MAX_ENERGY,
+        },
+        "hand": hand_data,
+        "draw_pile_count": draw_pile.size(),
+        "discard_pile_count": discard_pile.size(),
+        "deck_size": deck.size(),
+    }
+    if phase == "player_turn":
+        state["enemy"] = {
+            "name": enemy["name"],
+            "hp": enemy["hp"],
+            "max_hp": enemy["max_hp"],
+            "shield": enemy["shield"],
+            "burn": enemy["burn"],
+            "strength": enemy["strength"],
+            "next_intent": _current_intent(),
+        }
+    if phase == "reward":
+        state["reward_choices"] = rewards
+    if phase == "game_over":
+        state["result"] = result
+    return state
+
+# --- MCP App (HTML widget) ---
+func _get_table_html() -> String:
+    # Embed state as JSON instead of %-formatting so CSS/JS need no escaping.
+    var state_json = JSON.stringify(_state_snapshot()).replace("</", "<\\/")
+    return """<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Lantern Duel</title>
+<style>
+  body { margin: 0; padding: 16px; background: #14111c; color: #eee6d8; font-family: system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; color: #f5c46b; }
+  .muted { color: #9a90a8; font-size: 12px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
+  .panel { background: #201b2b; border: 1px solid #3a3150; border-radius: 10px; padding: 10px 12px; flex: 1; min-width: 200px; }
+  .card { width: 120px; min-height: 150px; background: #2c2440; border: 1px solid #5c4b80; border-radius: 10px;
+          padding: 8px; cursor: pointer; text-align: left; color: inherit; font: inherit; }
+  .card:hover { border-color: #f5c46b; }
+  .card:disabled { opacity: 0.4; cursor: not-allowed; }
+  .cost { float: right; background: #f5c46b; color: #14111c; border-radius: 50%; width: 20px; height: 20px;
+          text-align: center; font-weight: bold; font-size: 12px; line-height: 20px; }
+  .name { font-weight: bold; margin-bottom: 6px; }
+  .text { font-size: 12px; color: #c9bfd8; }
+  .btn { background: #f5c46b; color: #14111c; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: bold; cursor: pointer; }
+  #console { font-family: monospace; font-size: 11px; color: #8fd19e; max-height: 90px; overflow-y: auto; }
+</style>
+</head>
+<body>
+<h1>Lantern Duel</h1>
+<div class="muted" id="sub"></div>
+<div class="row" id="status"></div>
+<div class="row" id="cards"></div>
+<div class="row" id="actions"></div>
+<div id="console"></div>
+<script>
+const STATE = """ + state_json + """;
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function log(msg) {
+  const c = document.getElementById('console');
+  c.appendChild(el('div', '', msg));
+  c.scrollTop = c.scrollHeight;
+}
+function callTool(name, args) {
+  // Lock the table until the result arrives: hand indices shift after each play.
+  document.querySelectorAll('button').forEach(b => b.disabled = true);
+  log('-> ' + name + ' ' + JSON.stringify(args));
+  window.parent.postMessage({ jsonrpc: '2.0', method: 'tools/call', params: { name: name, arguments: args } }, '*');
+}
+function cardButton(card, onClick, enabled) {
+  const b = el('button', 'card');
+  b.appendChild(el('span', 'cost', String(card.cost)));
+  b.appendChild(el('div', 'name', card.name));
+  b.appendChild(el('div', 'text', card.text));
+  b.disabled = !enabled;
+  b.onclick = onClick;
+  return b;
+}
+
+let current = STATE;
+
+function render(s) {
+current = s;
+['status', 'cards', 'actions'].forEach(id => document.getElementById(id).textContent = '');
+document.getElementById('sub').textContent =
+  'Fight ' + s.fight + ' · Turn ' + s.turn + ' · Phase: ' + s.phase;
+const status = document.getElementById('status');
+const you = el('div', 'panel');
+you.appendChild(el('div', 'name', 'You'));
+you.appendChild(el('div', 'text', 'HP ' + s.player.hp + '/' + s.player.max_hp + ' · Shield ' + s.player.shield +
+  ' · Energy ' + s.player.energy + '/' + s.player.max_energy));
+status.appendChild(you);
+if (s.enemy) {
+  const foe = el('div', 'panel');
+  const i = s.enemy.next_intent;
+  foe.appendChild(el('div', 'name', s.enemy.name));
+  foe.appendChild(el('div', 'text', 'HP ' + s.enemy.hp + '/' + s.enemy.max_hp + ' · Shield ' + s.enemy.shield +
+    ' · Burn ' + s.enemy.burn + ' · Next: ' + i.type + ' ' + i.value));
+  status.appendChild(foe);
+}
+
+const cards = document.getElementById('cards');
+const actions = document.getElementById('actions');
+if (s.phase === 'player_turn') {
+  s.hand.forEach(c => cards.appendChild(cardButton(c, () => callTool('cards_play_card', { hand_index: c.hand_index, card_id: c.id }), c.playable)));
+  const end = el('button', 'btn', 'End turn');
+  end.onclick = () => callTool('cards_end_turn', {});
+  actions.appendChild(end);
+} else if (s.phase === 'reward') {
+  s.reward_choices.forEach(c => cards.appendChild(cardButton(c, () => callTool('cards_choose_reward', { choice_index: c.choice_index }), true)));
+  const skip = el('button', 'btn', 'Skip reward');
+  skip.onclick = () => callTool('cards_choose_reward', { choice_index: -1 });
+  actions.appendChild(skip);
+} else if (s.phase === 'game_over') {
+  cards.appendChild(el('div', 'name', s.result === 'won' ? 'Victory!' : 'Defeated.'));
+  const again = el('button', 'btn', 'New run');
+  again.onclick = () => callTool('cards_new_run', {});
+  actions.appendChild(again);
+}
+}
+
+render(STATE);
+
+window.addEventListener('message', (event) => {
+  const data = event.data;
+  if (!data || data.jsonrpc !== '2.0') return;
+  if (data.error) {
+    log('<- error: ' + data.error.message);
+    render(current);
+    return;
+  }
+  if (!data.result) return;
+  // Tool results carry the new state as JSON text: re-render from it.
+  const text = (data.result.content && data.result.content[0] && data.result.content[0].text) || '';
+  try {
+    const payload = JSON.parse(text);
+    log('<- ' + (payload.message || 'ok'));
+    render(payload.state || current);
+  } catch (e) {
+    log('<- ' + text);
+    render(current);
+  }
+});
+</script>
+</body>
+</html>
+"""
+
+# --- Human UI ---
+func _setup_ui() -> void:
+    set_anchors_preset(Control.PRESET_FULL_RECT)
+
+    var bg = ColorRect.new()
+    bg.color = Color(0.08, 0.07, 0.11)
+    bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+    add_child(bg)
+
+    var root = HBoxContainer.new()
+    root.set_anchors_preset(Control.PRESET_FULL_RECT)
+    root.add_theme_constant_override("separation", 0)
+    add_child(root)
+
+    var main = VBoxContainer.new()
+    main.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    main.add_theme_constant_override("separation", 16)
+    var main_margin = MarginContainer.new()
+    main_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    for side in ["left", "right", "top", "bottom"]:
+        main_margin.add_theme_constant_override("margin_" + side, 20)
+    main_margin.add_child(main)
+    root.add_child(main_margin)
+
+    enemy_label = _make_rich_label(110)
+    main.add_child(enemy_label)
+
+    # Enemy figure: a colored block with the enemy's initial and an HP bar.
+    var stage = CenterContainer.new()
+    stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    main.add_child(stage)
+    var figure_box = VBoxContainer.new()
+    figure_box.add_theme_constant_override("separation", 8)
+    stage.add_child(figure_box)
+    enemy_figure = ColorRect.new()
+    enemy_figure.custom_minimum_size = Vector2(160, 120)
+    figure_box.add_child(enemy_figure)
+    enemy_letter = Label.new()
+    enemy_letter.set_anchors_preset(Control.PRESET_FULL_RECT)
+    enemy_letter.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    enemy_letter.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+    enemy_letter.add_theme_font_size_override("font_size", 64)
+    enemy_letter.add_theme_color_override("font_color", Color(0.08, 0.07, 0.11))
+    enemy_figure.add_child(enemy_letter)
+    enemy_hp_bar = ProgressBar.new()
+    enemy_hp_bar.custom_minimum_size = Vector2(160, 14)
+    enemy_hp_bar.show_percentage = false
+    var bar_fill = StyleBoxFlat.new()
+    bar_fill.bg_color = Color(0.88, 0.48, 0.48)
+    enemy_hp_bar.add_theme_stylebox_override("fill", bar_fill)
+    figure_box.add_child(enemy_hp_bar)
+
+    player_label = _make_rich_label(60)
+    main.add_child(player_label)
+
+    # Flow layout so a big hand (after Kindle) wraps instead of pushing the sidebar.
+    hand_box = HFlowContainer.new()
+    hand_box.custom_minimum_size = Vector2(0, 150)
+    hand_box.add_theme_constant_override("h_separation", 8)
+    hand_box.add_theme_constant_override("v_separation", 8)
+    main.add_child(hand_box)
+
+    action_box = HBoxContainer.new()
+    action_box.add_theme_constant_override("separation", 10)
+    main.add_child(action_box)
+
+    # Sidebar: MCP view of the game
+    var sidebar_bg = PanelContainer.new()
+    sidebar_bg.custom_minimum_size = Vector2(340, 0)
+    var style = StyleBoxFlat.new()
+    style.bg_color = Color(0.05, 0.05, 0.08)
+    style.content_margin_left = 14
+    style.content_margin_right = 14
+    style.content_margin_top = 14
+    style.content_margin_bottom = 14
+    sidebar_bg.add_theme_stylebox_override("panel", style)
+    root.add_child(sidebar_bg)
+
+    var sidebar = VBoxContainer.new()
+    sidebar.add_theme_constant_override("separation", 8)
+    sidebar_bg.add_child(sidebar)
+
+    var title = Label.new()
+    title.text = "MCP: Phase-Scoped Tools"
+    title.add_theme_font_size_override("font_size", 18)
+    title.add_theme_color_override("font_color", Color(0.96, 0.77, 0.42))
+    sidebar.add_child(title)
+
+    phase_label = Label.new()
+    sidebar.add_child(phase_label)
+
+    tools_label = Label.new()
+    tools_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+    tools_label.add_theme_color_override("font_color", Color(0.56, 0.82, 0.62))
+    sidebar.add_child(tools_label)
+
+    log_text = RichTextLabel.new()
+    log_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    log_text.scroll_following = true
+    log_text.add_theme_font_size_override("normal_font_size", 12)
+    sidebar.add_child(log_text)
+
+func _make_rich_label(min_height: float) -> RichTextLabel:
+    var label = RichTextLabel.new()
+    label.bbcode_enabled = true
+    label.fit_content = true
+    label.custom_minimum_size = Vector2(0, min_height)
+    return label
+
+func _refresh_ui() -> void:
+    if enemy_label == null:
+        return
+    phase_label.text = "Phase: %s" % phase
+
+    if phase == "reward":
+        enemy_label.text = "[font_size=26][color=#8fd19e]%s defeated![/color][/font_size]  (fight %d/%d cleared)\nHP restored by %d. Pick a card for your deck." % [
+            enemy["name"], encounter_index, ENCOUNTERS.size(), HEAL_BETWEEN_FIGHTS]
+        enemy_figure.visible = true
+        enemy_hp_bar.visible = false
+        enemy_figure.color = Color(enemy["color"]).darkened(0.6)
+        enemy_letter.text = enemy["name"].substr(0, 1)
+    elif phase == "player_turn":
+        var intent = _current_intent()
+        var intent_text = "\nNext intent: [b]%s %d[/b]" % [intent["type"], intent["value"]]
+        enemy_label.text = "[font_size=26][color=#e07a7a]%s[/color][/font_size]  (fight %d/%d)\nHP %d/%d   Shield %d   Burn %d   Strength %d%s" % [
+            enemy["name"], min(encounter_index + 1, ENCOUNTERS.size()), ENCOUNTERS.size(),
+            enemy["hp"], enemy["max_hp"], enemy["shield"], enemy["burn"], enemy["strength"], intent_text]
+        enemy_figure.visible = true
+        enemy_hp_bar.visible = true
+        enemy_figure.color = Color(enemy["color"])
+        enemy_letter.text = enemy["name"].substr(0, 1)
+        enemy_hp_bar.max_value = enemy["max_hp"]
+        enemy_hp_bar.value = enemy["hp"]
+    else:
+        var banner = "[color=#8fd19e]Victory! Every fight is cleared.[/color]" if result == "won" else "[color=#e07a7a]Defeated.[/color]"
+        enemy_label.text = "[font_size=26]%s[/font_size]" % banner
+        enemy_figure.visible = false
+        enemy_hp_bar.visible = false
+
+    player_label.text = "[font_size=20][color=#f5c46b]You[/color][/font_size]   HP %d/%d   Shield %d   Energy %d/%d   Draw %d   Discard %d   Deck %d" % [
+        player_hp, PLAYER_MAX_HP, player_shield, energy, MAX_ENERGY, draw_pile.size(), discard_pile.size(), deck.size()]
+
+    for child in hand_box.get_children():
+        child.queue_free()
+    for child in action_box.get_children():
+        child.queue_free()
+
+    match phase:
+        "player_turn":
+            for i in hand.size():
+                var card: Dictionary = CARDS[hand[i]]
+                var btn = _make_card_button(card)
+                btn.disabled = card["cost"] > energy
+                btn.pressed.connect(_on_human_play.bind(i))
+                hand_box.add_child(btn)
+            var end_btn = Button.new()
+            end_btn.text = "End Turn"
+            end_btn.pressed.connect(func(): _human_action(_end_turn()))
+            action_box.add_child(end_btn)
+        "reward":
+            for i in reward_choices.size():
+                var btn = _make_card_button(CARDS[reward_choices[i]])
+                btn.pressed.connect(func(): _human_action(_choose_reward(i)))
+                hand_box.add_child(btn)
+            var skip_btn = Button.new()
+            skip_btn.text = "Skip"
+            skip_btn.pressed.connect(func(): _human_action(_choose_reward(-1)))
+            action_box.add_child(skip_btn)
+        "game_over":
+            var again_btn = Button.new()
+            again_btn.text = "New Run"
+            again_btn.pressed.connect(_start_run)
+            action_box.add_child(again_btn)
+
+func _make_card_button(card: Dictionary) -> Button:
+    var btn = Button.new()
+    btn.custom_minimum_size = Vector2(112, 140)
+    btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+    btn.text = "%s  (%d)\n\n%s" % [card["name"], card["cost"], card["text"]]
+    var states = {
+        "normal": Color(0.36, 0.29, 0.5),
+        "hover": Color(0.96, 0.77, 0.42),
+        "pressed": Color(0.96, 0.77, 0.42),
+        "disabled": Color(0.2, 0.18, 0.25),
+    }
+    for state in states:
+        var style = StyleBoxFlat.new()
+        style.bg_color = Color(0.17, 0.14, 0.25) if state != "disabled" else Color(0.11, 0.1, 0.14)
+        style.border_color = states[state]
+        style.set_border_width_all(2)
+        style.set_corner_radius_all(8)
+        style.set_content_margin_all(8)
+        btn.add_theme_stylebox_override(state, style)
+    return btn
+
+func _on_human_play(hand_index: int) -> void:
+    _human_action(_play_card(hand_index))
+
+func _human_action(error: String) -> void:
+    if error != "":
+        _log_message("Error: " + error)
+    call_deferred("_refresh_ui")
+
+func _refresh_tools_label() -> void:
+    if tools_label:
+        tools_label.text = "Registered tools:\n- " + "\n- ".join(ALWAYS_TOOLS + registered_phase_tools)
+
+func _log_message(msg: String) -> void:
+    print("[Lantern Duel] ", msg)
+    if log_text:
+        var time = Time.get_time_string_from_system()
+        log_text.append_text("[%s] %s\n" % [time, msg])
+
+func _on_mcp_tool_called(tool_name: String, arguments: Dictionary, response: Dictionary) -> void:
+    if tool_name.begins_with("cards_"):
+        var shown_args = arguments.duplicate()
+        shown_args.erase("_meta")
+        var status = "Error" if response.get("isError", false) else "OK"
+        _log_message("AI Call: %s %s -> %s" % [tool_name, JSON.stringify(shown_args), status])
+        call_deferred("_refresh_ui")

@@ -59,6 +59,10 @@ res://
         ├── aoe_demo.gd              # 2D RTS gameplay logic & tools
         ├── mcp_app_demo.tscn        # MCP App demonstration scene
         ├── mcp_app_demo.gd          # Interactive HTML Control Center provider
+        ├── card_battle_demo.tscn    # Turn-based card battler scene (phase-scoped tools)
+        ├── card_battle_demo.gd      # Card battle rules, phase tool swaps & MCP App table
+        ├── visual_novel_demo.tscn   # Visual novel scene (AI co-writer)
+        ├── visual_novel_demo.gd     # Story graph, per-node resources & writing tools
         ├── conformance_test_runner.tscn # Headless conformance test helper scene
         └── conformance_test_runner.gd # Mock tools/prompts provider for validation
 ```
@@ -83,6 +87,18 @@ An Age of Empires-style real-time strategy environment illustrating multi-agent 
 Exposes an interactive HTML Visual Control Center.
 - **Visuals:** Renders a gorgeous Tailwind CSS real-time telemetry panel inside supporting MCP clients (such as Cursor or Claude).
 - **Control Bridge:** Clients load the resource `ui://demo/panel` which contains custom buttons. Clicking buttons calls the `postMessage` API to trigger in-game mutations like `app_demo_spawn` or `app_demo_slowmo`.
+
+### 4. Card Battler Demo (`card_battle_demo.tscn`)
+A turn-based deckbuilder ("Lantern Duel") with three fights. The tool list follows the game phase.
+- **Manual controls:** Click a card to play it, then click **End Turn**. Pick a reward card after each won fight.
+- **AI hooks:** `cards_get_state` is always registered. `cards_play_card` and `cards_end_turn` exist only on the player's turn, `cards_choose_reward` only after a won fight, and `cards_new_run` only after the run ends. Each swap sends `notifications/tools/list_changed`.
+- **Resources:** `cards://catalog`, `cards://deck`, and the MCP App `ui://cards/table` (a clickable card table).
+
+### 5. Visual Novel Demo (`visual_novel_demo.tscn`)
+A short mystery ("The Dark Lamp at Gull Point") where the AI acts as a co-writer.
+- **Manual controls:** Click choices to read the story. Choices that point at unwritten scenes show as "not written yet".
+- **AI hooks:** Read and play the story (`vn_get_current`, `vn_choose`, `vn_jump`), list nodes with pagination (`vn_list_nodes`, which also returns `missing_targets`), and write new content (`vn_write_node`, `vn_add_choice`, `vn_add_character`). Seed nodes cannot be overwritten.
+- **Resources:** Each story node is a resource (`vn://node/<id>`), so writing a node sends `notifications/resources/list_changed`. Also `vn://characters` and `vn://writing-guide`. The story is capped at 60 nodes to protect the context window.
 
 ---
 

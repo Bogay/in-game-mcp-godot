@@ -126,6 +126,10 @@ res://
             ├── aoe_demo.gd                # 2D RTS gameplay logic & tools
             ├── mcp_app_demo.tscn          # Visual MCP visual widget demonstration scene
             ├── mcp_app_demo.gd            # Interactive visual app backend
+            ├── card_battle_demo.tscn      # Turn-based card battler scene
+            ├── card_battle_demo.gd        # Phase-scoped tools & MCP App card table
+            ├── visual_novel_demo.tscn     # Visual novel scene (AI co-writer)
+            ├── visual_novel_demo.gd       # Story graph, per-node resources & writing tools
             ├── conformance_test_runner.tscn # Conformance testing scene
             └── conformance_test_runner.gd # Conformance mock implementations
 ```
