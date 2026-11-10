@@ -38,6 +38,7 @@ const PHASE_TOOLS = {
 }
 const ALL_PHASE_TOOLS = ["cards_play_card", "cards_end_turn", "cards_choose_reward", "cards_new_run"]
 
+const CARD_SIZE = Vector2(112, 140)
 const MAX_ENERGY = 3
 const HAND_SIZE = 5
 const PLAYER_MAX_HP = 50
@@ -92,7 +93,14 @@ var enemy_letter: Label
 var enemy_hp_bar: ProgressBar
 var player_label: RichTextLabel
 var hand_box: HFlowContainer
+var reward_panel: PanelContainer
+var reward_title: Label
+var reward_row: HBoxContainer
+var skip_button: Button
 var action_box: HBoxContainer
+var energy_label: Label
+var end_turn_button: Button
+var new_run_button: Button
 var phase_label: Label
 var tools_label: Label
 var log_text: RichTextLabel
@@ -677,15 +685,57 @@ func _setup_ui() -> void:
     main.add_child(player_label)
 
     # Flow layout so a big hand (after Kindle) wraps instead of pushing the sidebar.
+    # It holds card slots; see _make_card_slot().
     hand_box = HFlowContainer.new()
     hand_box.custom_minimum_size = Vector2(0, 150)
     hand_box.add_theme_constant_override("h_separation", 8)
     hand_box.add_theme_constant_override("v_separation", 8)
     main.add_child(hand_box)
 
+    # Reward choices get their own panel, shown only in the reward phase.
+    reward_panel = PanelContainer.new()
+    reward_panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+    var reward_style = StyleBoxFlat.new()
+    reward_style.bg_color = Color(0.11, 0.09, 0.16)
+    reward_style.border_color = Color(0.36, 0.29, 0.5)
+    reward_style.set_border_width_all(1)
+    reward_style.set_corner_radius_all(8)
+    reward_style.set_content_margin_all(14)
+    reward_panel.add_theme_stylebox_override("panel", reward_style)
+    reward_panel.visible = false
+    main.add_child(reward_panel)
+    var reward_box = VBoxContainer.new()
+    reward_box.add_theme_constant_override("separation", 10)
+    reward_panel.add_child(reward_box)
+    reward_title = Label.new()
+    reward_title.text = "Choose a card for your deck"
+    reward_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    reward_title.add_theme_color_override("font_color", Color(0.96, 0.77, 0.42))
+    reward_box.add_child(reward_title)
+    reward_row = HBoxContainer.new()
+    reward_row.alignment = BoxContainer.ALIGNMENT_CENTER
+    reward_row.add_theme_constant_override("separation", 12)
+    reward_box.add_child(reward_row)
+    skip_button = Button.new()
+    skip_button.text = "Skip"
+    skip_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+    skip_button.pressed.connect(func(): _human_action(_choose_reward(-1)))
+    reward_box.add_child(skip_button)
+
+    # Energy and the turn actions. These nodes persist; _refresh_ui() shows them by phase.
     action_box = HBoxContainer.new()
     action_box.add_theme_constant_override("separation", 10)
     main.add_child(action_box)
+    energy_label = Label.new()
+    action_box.add_child(energy_label)
+    end_turn_button = Button.new()
+    end_turn_button.text = "End Turn"
+    end_turn_button.pressed.connect(func(): _human_action(_end_turn()))
+    action_box.add_child(end_turn_button)
+    new_run_button = Button.new()
+    new_run_button.text = "New Run"
+    new_run_button.pressed.connect(_start_run)
+    action_box.add_child(new_run_button)
 
     # Sidebar: MCP view of the game
     var sidebar_bg = PanelContainer.new()
@@ -768,8 +818,18 @@ func _refresh_ui() -> void:
         enemy_figure.visible = false
         enemy_hp_bar.visible = false
 
-    player_label.text = "[font_size=20][color=#f5c46b]You[/color][/font_size]   HP %d/%d   Shield %d   Energy %d/%d   Draw %d   Discard %d   Deck %d" % [
-        player_hp, PLAYER_MAX_HP, player_shield, energy, MAX_ENERGY, draw_pile.size(), discard_pile.size(), deck.size()]
+    player_label.text = "[font_size=20][color=#f5c46b]You[/color][/font_size]   HP %d/%d   Shield %d   Draw %d   Discard %d   Deck %d" % [
+        player_hp, PLAYER_MAX_HP, player_shield, draw_pile.size(), discard_pile.size(), deck.size()]
+    energy_label.text = "Energy %d/%d" % [energy, MAX_ENERGY]
+
+    var fighting = phase == "player_turn"
+    hand_box.visible = fighting
+    energy_label.visible = fighting
+    end_turn_button.visible = fighting
+    reward_panel.visible = phase == "reward"
+    new_run_button.visible = phase == "game_over"
+    if mold_skin:
+        mold_skin.update_energy(energy, MAX_ENERGY)
 
     # Rebuild the cards only when what they show changes. Mold builds a control's
     # mesh on its first frame, so rebuilding on every refresh (e.g. each time an
@@ -778,45 +838,66 @@ func _refresh_ui() -> void:
     if cards_key == shown_cards_key:
         return
     shown_cards_key = cards_key
-    for child in hand_box.get_children() + action_box.get_children():
-        child.queue_free()
+    for slot in hand_box.get_children() + reward_row.get_children():
+        slot.queue_free()
 
     match phase:
         "player_turn":
             for i in hand.size():
                 var card: Dictionary = CARDS[hand[i]]
-                var btn = _make_card_button(card)
-                btn.disabled = card["cost"] > energy
-                if mold_skin:
-                    mold_skin.decorate_card(btn, card, not btn.disabled)
-                btn.pressed.connect(_on_human_play.bind(i))
-                hand_box.add_child(btn)
-            var end_btn = Button.new()
-            end_btn.text = "End Turn"
-            end_btn.pressed.connect(func(): _human_action(_end_turn()))
-            action_box.add_child(end_btn)
+                hand_box.add_child(_make_card_slot(card, card["cost"] <= energy, _on_human_play.bind(i)))
         "reward":
             for i in reward_choices.size():
-                var btn = _make_card_button(CARDS[reward_choices[i]])
-                if mold_skin:
-                    mold_skin.decorate_card(btn, CARDS[reward_choices[i]], true)
-                btn.pressed.connect(func(): _human_action(_choose_reward(i)))
-                hand_box.add_child(btn)
-            var skip_btn = Button.new()
-            skip_btn.text = "Skip"
-            skip_btn.pressed.connect(func(): _human_action(_choose_reward(-1)))
-            action_box.add_child(skip_btn)
-        "game_over":
-            var again_btn = Button.new()
-            again_btn.text = "New Run"
-            again_btn.pressed.connect(_start_run)
-            action_box.add_child(again_btn)
+                reward_row.add_child(_make_card_slot(CARDS[reward_choices[i]], true, func(): _human_action(_choose_reward(i))))
 
-func _make_card_button(card: Dictionary) -> Button:
-    var btn = Button.new()
-    btn.custom_minimum_size = Vector2(112, 140)
-    btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-    btn.text = "%s  (%d)\n\n%s" % [card["name"], card["cost"], card["text"]]
+# A card is a fixed-size slot that the container positions, holding a free
+# "CardView" button, so a skin can lift, tilt or fly the view without the
+# container resetting it. The view keeps each part in its own node:
+#   CardView/Content/Header/Name, CardView/Content/Header/Cost,
+#   CardView/Content/Art (empty space for card art), CardView/Content/Rules
+func _make_card_slot(card: Dictionary, playable: bool, on_press: Callable) -> Control:
+    var slot = Control.new()
+    slot.custom_minimum_size = CARD_SIZE
+    slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    var view = _make_card_view(card)
+    view.disabled = not playable
+    view.get_node("Content").modulate.a = 1.0 if playable else 0.5
+    view.pressed.connect(on_press)
+    slot.add_child(view)
+    if mold_skin:
+        mold_skin.decorate_card(view, card, playable)
+    return slot
+
+func _make_card_view(card: Dictionary) -> Button:
+    var view = Button.new()
+    view.name = "CardView"
+    view.set_anchors_preset(Control.PRESET_FULL_RECT)
+    view.pivot_offset = CARD_SIZE * 0.5
+    var content = VBoxContainer.new()
+    content.name = "Content"
+    content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    content.set_anchors_preset(Control.PRESET_FULL_RECT)
+    content.set_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 8)
+    view.add_child(content)
+    var header = HBoxContainer.new()
+    header.name = "Header"
+    header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    content.add_child(header)
+    var name_label = _make_card_label("Name", card["name"])
+    name_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # "Mirror Glass" does not fit on one line.
+    name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    header.add_child(name_label)
+    header.add_child(_make_card_label("Cost", "(%d)" % card["cost"]))
+    var art = Control.new()
+    art.name = "Art"
+    art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    art.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    content.add_child(art)
+    var rules = _make_card_label("Rules", card["text"])
+    rules.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+    rules.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    rules.add_theme_font_size_override("font_size", 12)
+    content.add_child(rules)
     var states = {
         "normal": Color(0.36, 0.29, 0.5),
         "hover": Color(0.96, 0.77, 0.42),
@@ -830,8 +911,15 @@ func _make_card_button(card: Dictionary) -> Button:
         style.set_border_width_all(2)
         style.set_corner_radius_all(8)
         style.set_content_margin_all(8)
-        btn.add_theme_stylebox_override(state, style)
-    return btn
+        view.add_theme_stylebox_override(state, style)
+    return view
+
+func _make_card_label(node_name: String, text: String) -> Label:
+    var label = Label.new()
+    label.name = node_name
+    label.text = text
+    label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    return label
 
 func _on_human_play(hand_index: int) -> void:
     _human_action(_play_card(hand_index))

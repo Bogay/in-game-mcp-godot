@@ -47,6 +47,11 @@ var deal_pending: bool = false
 var flip_pending: bool = false
 var entrance_pending: bool = false
 var float_count: int = 0
+var end_turn_face: Control
+var end_turn_nudge: Tween # Pulses End Turn while no card in hand can be played.
+var energy_layer: MoldUiLayer
+var energy_orbs: Array = [] # [fill control, glow control] per orb
+var shown_energy: int = -1
 var rng := RandomNumberGenerator.new() # Visual randomness only; the game keeps its own.
 
 func setup(game: Control) -> void:
@@ -64,6 +69,11 @@ func setup(game: Control) -> void:
     overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
     overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
     demo.add_child(overlay)
+    end_turn_face = _skin_button(demo.end_turn_button, GOLD, INK)
+    _skin_button(demo.new_run_button, GOLD, INK)
+    _skin_button(demo.skip_button, Color(0.4, 0.37, 0.48), Color(0.95, 0.93, 0.98))
+    _skin_reward_panel(demo.reward_panel, demo.reward_title)
+    _skin_energy(demo.energy_label)
     demo.card_played.connect(_on_card_played)
     demo.damage_dealt.connect(_on_damage_dealt)
     demo.shield_gained.connect(_on_shield_gained)
@@ -279,47 +289,56 @@ func _set_shielded(on: bool) -> void:
         shield_fx.append(ward)
 
 # --- Card faces ---
-func decorate_card(btn: Button, card: Dictionary, playable: bool) -> void:
-    # The Mold face replaces the button's panel; the button keeps text and input.
+# `view` is the demo's CardView button (see _make_card_slot() in the demo). It
+# sits alone in a slot, so the whole card, text included, can move freely.
+func decorate_card(view: Button, card: Dictionary, playable: bool) -> void:
+    # The Mold face replaces the button's panel; the button keeps input.
     for state in ["normal", "hover", "pressed", "disabled", "focus"]:
-        btn.add_theme_stylebox_override(state, StyleBoxEmpty.new())
-    var layer = _make_layer(btn)
-    var center = CARD_SIZE * 0.5
-    layer.pivot_offset = center
-    var rim_color = GOLD if playable else Color(0.35, 0.32, 0.4)
+        view.add_theme_stylebox_override(state, StyleBoxEmpty.new())
+    var layer = _make_layer(view)
+    var rim_color = _rim_color(playable)
     var rim = _draw_card_face(layer, card, playable)
+    _style_card_text(view, card, playable)
     # A new hand is dealt in, and reward cards flip over, one after another.
     if deal_pending or flip_pending:
-        btn.modulate.a = 0.0
-        btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
-        # Weak: the hand may be rebuilt (and this button freed) before its turn comes.
-        _queue(0.08 if deal_pending else 0.16, _deal_card.bind(weakref(btn), weakref(layer), flip_pending))
+        view.modulate.a = 0.0
+        view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+        # Weak: the hand may be rebuilt (and this view freed) before its turn comes.
+        _queue(0.08 if deal_pending else 0.16, _deal_card.bind(weakref(view), flip_pending))
     if playable:
-        # Playable cards shimmer; hovering brightens the rim and lifts the face.
+        # Playable cards shimmer; hovering brightens the rim and lifts the card above its neighbours.
         var glint = rim.control
         _loop(glint, 2.0, func(t): glint.modulate.a = 0.7 + 0.3 * _wave(t))
-        btn.mouse_entered.connect(func():
+        # Grow up from the bottom edge only: the hovered card then still covers its
+        # resting rect, so the mouse cannot slip off it and make the hover flicker.
+        view.pivot_offset = Vector2(CARD_SIZE.x * 0.5, CARD_SIZE.y)
+        view.mouse_entered.connect(func():
+            if view.has_meta("flying"):
+                return
             rim.set_style(MoldStyle.opaque(Color(1.0, 0.95, 0.75)))
-            _ease_card(layer, -3.0, 1.04))
-        btn.mouse_exited.connect(func():
+            view.z_index = 1
+            _ease_card(view, 1.1))
+        view.mouse_exited.connect(func():
+            if view.has_meta("flying"):
+                return
             rim.set_style(MoldStyle.opaque(rim_color))
-            _ease_card(layer, 0.0, 1.0))
+            view.z_index = 0
+            _ease_card(view, 1.0))
 
-func _deal_card(btn_ref: WeakRef, layer_ref: WeakRef, flip: bool) -> void:
-    var btn = btn_ref.get_ref()
-    var layer = layer_ref.get_ref()
-    if btn == null or layer == null:
+func _deal_card(view_ref: WeakRef, flip: bool) -> void:
+    var view = view_ref.get_ref()
+    if view == null:
         return
-    btn.mouse_filter = Control.MOUSE_FILTER_STOP
-    var tween = btn.create_tween().set_parallel().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-    tween.tween_property(btn, "modulate:a", 1.0, 0.2)
+    view.mouse_filter = Control.MOUSE_FILTER_STOP
+    var tween = view.create_tween().set_parallel().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+    tween.tween_property(view, "modulate:a", 1.0, 0.2)
     if flip:
-        tween.tween_property(layer, "scale:x", 1.0, 0.35).from(0.0)
-        _sparks(_point_of(btn), GOLD, 8, 120.0, 60.0, 0.5, 2.0)
+        tween.tween_property(view, "scale:x", 1.0, 0.35).from(0.0)
+        _sparks(_point_of(view), GOLD, 8, 120.0, 60.0, 0.5, 2.0)
     else:
-        tween.tween_property(layer, "position:y", 0.0, 0.3).from(28.0)
+        tween.tween_property(view, "position:y", 0.0, 0.3).from(28.0)
 
-# Draws a card face at the layer's origin and returns the rim handle.
+# Draws the card's face and frame at the layer's origin and returns the rim handle.
 func _draw_card_face(layer: MoldUiLayer, card: Dictionary, playable: bool) -> MoldUiHandle:
     var center = CARD_SIZE * 0.5
     var tint = _card_tint(card)
@@ -327,18 +346,101 @@ func _draw_card_face(layer: MoldUiLayer, card: Dictionary, playable: bool) -> Mo
         tint = tint.darkened(0.5)
     var face = layer.create(MoldShape.rectangle(CARD_SIZE - Vector2(4, 4), 0.18), MoldStyle.dual_directional(tint.lightened(0.15), tint.darkened(0.45), Vector3.UP, MoldStyle.GradientSpace.OBJECT), 0)
     face.set_position(center)
-    var rim = layer.create(MoldShape.rectangle_rim(CARD_SIZE - Vector2(4, 4), 2, 0.18), MoldStyle.opaque(GOLD if playable else Color(0.35, 0.32, 0.4)), 1)
+    # A darker window behind the art, and a band behind the rules text.
+    var window = layer.create(MoldShape.rectangle(Vector2(CARD_SIZE.x - 20, 46), 0.3), MoldStyle.dual_radial(tint.lightened(0.3), tint.darkened(0.6)), 1)
+    window.set_position(Vector2(center.x, 56))
+    var band = layer.create(MoldShape.rectangle(Vector2(CARD_SIZE.x - 14, 40), 0.25), MoldStyle.transparent(Color(INK, 0.45)), 1)
+    band.set_position(Vector2(center.x, CARD_SIZE.y - 28))
+    var rim = layer.create(MoldShape.rectangle_rim(CARD_SIZE - Vector2(4, 4), 2, 0.18), MoldStyle.opaque(_rim_color(playable)), 2)
     rim.set_position(center)
-    # One pip per energy point in the top-left corner.
-    for i in card.get("cost", 0):
-        var pip = layer.create(MoldShape.regular_polygon(4, 6, 0.2), MoldStyle.opaque(GOLD), 2)
-        pip.set_position(Vector2(14 + i * 13, 14))
     return rim
 
-func _ease_card(layer: Control, lift: float, size: float) -> void:
-    var tween = layer.create_tween().set_parallel().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-    tween.tween_property(layer, "position:y", lift, 0.15)
-    tween.tween_property(layer, "scale", Vector2.ONE * size, 0.15)
+func _rim_color(playable: bool) -> Color:
+    return GOLD if playable else Color(0.35, 0.32, 0.4)
+
+# Styles the demo's card labels and draws art into the empty Art slot.
+func _style_card_text(view: Button, card: Dictionary, playable: bool) -> void:
+    var header: HBoxContainer = view.get_node("Content/Header")
+    var name_label: Label = header.get_node("Name")
+    var cost: Label = header.get_node("Cost")
+    var rules: Label = view.get_node("Content/Rules")
+    var dim = 1.0 if playable else 0.55
+    view.get_node("Content").modulate.a = 1.0 # The skin dims by colour instead.
+    name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    name_label.add_theme_font_size_override("font_size", 14)
+    name_label.add_theme_color_override("font_color", Color(1.0, 0.95, 0.85) * dim)
+    name_label.add_theme_color_override("font_outline_color", INK)
+    name_label.add_theme_constant_override("outline_size", 4)
+    rules.add_theme_font_size_override("font_size", 11)
+    rules.add_theme_color_override("font_color", Color(0.88, 0.85, 0.92) * dim)
+    # The cost becomes a gem in the top-left corner, before the name.
+    header.move_child(cost, 0)
+    cost.text = str(card["cost"])
+    cost.custom_minimum_size = Vector2(20, 20)
+    cost.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    cost.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+    cost.add_theme_font_size_override("font_size", 13)
+    cost.add_theme_color_override("font_color", INK)
+    var gem = MoldUiLayer.new()
+    gem.set_anchors_preset(Control.PRESET_CENTER)
+    gem.show_behind_parent = true
+    cost.add_child(gem)
+    gem.create(MoldShape.regular_polygon(4, 12, 0.25), MoldStyle.dual_radial(GOLD.lightened(0.3) * dim, GOLD.darkened(0.3) * dim))
+    gem.create(MoldShape.regular_polygon_rim(4, 12, 1.5, 0.25), MoldStyle.opaque(INK), 1)
+    # Art: centred in the slot the demo left between the name and the rules.
+    var art = MoldUiLayer.new()
+    art.set_anchors_preset(Control.PRESET_CENTER)
+    view.get_node("Content/Art").add_child(art)
+    _draw_card_art(art, card, dim)
+
+func _art(art: MoldUiLayer, shape: MoldShape, style: MoldStyle, at: Vector2, rotation := 0.0, order := 0) -> void:
+    var handle = art.create(shape, style, order)
+    handle.set_position(at)
+    if rotation != 0.0:
+        handle.set_rotation(rotation)
+
+func _draw_card_art(art: MoldUiLayer, card: Dictionary, dim: float) -> void:
+    var steel = MoldStyle.dual_directional(Color(0.95, 0.95, 1.0) * dim, Color(0.6, 0.62, 0.7) * dim, Vector3.UP, MoldStyle.GradientSpace.OBJECT)
+    if card.has("burn"):
+        # A flame: three tongues and a hot core.
+        _art(art, MoldShape.ellipse(Vector2(26, 30)), MoldStyle.dual_radial(Color(1.0, 0.85, 0.4) * dim, Color(0.9, 0.3, 0.1) * dim), Vector2(0, 4))
+        _art(art, MoldShape.regular_polygon(3, 12, 0.3), MoldStyle.opaque(Color(1.0, 0.55, 0.2) * dim), Vector2(0, -12), PI, 1)
+        _art(art, MoldShape.regular_polygon(3, 7, 0.3), MoldStyle.opaque(Color(1.0, 0.55, 0.2) * dim), Vector2(-9, -4), PI - 0.4, 1)
+        _art(art, MoldShape.regular_polygon(3, 7, 0.3), MoldStyle.opaque(Color(1.0, 0.55, 0.2) * dim), Vector2(9, -4), PI + 0.4, 1)
+        _art(art, MoldShape.ellipse(Vector2(10, 14)), MoldStyle.opaque(Color(1.0, 0.95, 0.7) * dim), Vector2(0, 8), 0.0, 2)
+    elif card.has("hits"):
+        # Three falling embers.
+        for i in 3:
+            var at = Vector2(-14 + i * 14, -8 + (i % 2) * 10)
+            _art(art, MoldShape.line_2d(Vector3(4, -8, 0), Vector3(-4, 8, 0), 3), MoldStyle.opaque(Color(1.0, 0.6, 0.3, 0.6) * dim), at - Vector2(-4, 8))
+            _art(art, MoldShape.disc(4), MoldStyle.dual_radial(Color(1.0, 0.95, 0.7) * dim, Color(1.0, 0.45, 0.15) * dim), at, 0.0, 1)
+    elif card.has("damage") and card.has("shield"):
+        # A mirror shard with a glint.
+        _art(art, MoldShape.regular_polygon(4, 18, 0.1), MoldStyle.dual_directional(Color(0.85, 0.95, 1.0) * dim, Color(0.4, 0.55, 0.8) * dim, Vector3.UP, MoldStyle.GradientSpace.OBJECT), Vector2.ZERO)
+        _art(art, MoldShape.regular_polygon_rim(4, 18, 1.5, 0.1), MoldStyle.opaque(Color(1, 1, 1) * dim), Vector2.ZERO, 0.0, 1)
+        _art(art, MoldShape.line_2d(Vector3(-6, -2, 0), Vector3(2, -10, 0), 2), MoldStyle.opaque(Color.WHITE * dim), Vector2.ZERO, 0.0, 2)
+    elif card.has("damage"):
+        # A blade with a gold crossguard.
+        _art(art, MoldShape.line_2d(Vector3(-12, 12, 0), Vector3(12, -12, 0), 5), steel, Vector2.ZERO)
+        _art(art, MoldShape.line_2d(Vector3(-14, 4, 0), Vector3(-4, 14, 0), 4), MoldStyle.opaque(GOLD * dim), Vector2.ZERO, 0.0, 1)
+        _art(art, MoldShape.disc(3), MoldStyle.opaque(GOLD * dim), Vector2(-14, 14), 0.0, 1)
+    elif card.has("shield"):
+        # A hex ward.
+        _art(art, MoldShape.regular_polygon(6, 18, 0.15), MoldStyle.dual_radial(Color(0.75, 0.88, 1.0) * dim, Color(0.3, 0.45, 0.75) * dim), Vector2.ZERO)
+        _art(art, MoldShape.regular_polygon_rim(6, 12, 2, 0.15), MoldStyle.opaque(Color(0.9, 0.96, 1.0) * dim), Vector2.ZERO, 0.0, 1)
+    elif card.has("draw"):
+        # Two cards fanned apart.
+        for side in [-1, 1]:
+            _art(art, MoldShape.rectangle(Vector2(18, 26), 0.25), MoldStyle.dual_directional(Color(0.75, 0.95, 0.8) * dim, Color(0.3, 0.55, 0.4) * dim, Vector3.UP, MoldStyle.GradientSpace.OBJECT), Vector2(7 * side, 0), 0.25 * side, 1 if side > 0 else 0)
+    else:
+        # A healing cross.
+        _art(art, MoldShape.rectangle(Vector2(8, 26), 0.4), MoldStyle.opaque(HEAL_GREEN * dim), Vector2.ZERO)
+        _art(art, MoldShape.rectangle(Vector2(26, 8), 0.4), MoldStyle.opaque(HEAL_GREEN * dim), Vector2.ZERO)
+        _art(art, MoldShape.disc(16), MoldStyle.dual_radial(Color(HEAL_GREEN, 0.4), Color(HEAL_GREEN, 0.0), MoldStyle.BlendMode.TRANSPARENT), Vector2.ZERO, 0.0, -1)
+
+func _ease_card(view: Control, size: float) -> void:
+    var tween = view.create_tween().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+    tween.tween_property(view, "scale", Vector2.ONE * size, 0.15)
 
 func _card_tint(card: Dictionary) -> Color:
     if card.has("damage") or card.has("burn"):
@@ -346,6 +448,137 @@ func _card_tint(card: Dictionary) -> Color:
     if card.has("shield"):
         return Color(0.25, 0.36, 0.58)
     return Color(0.26, 0.48, 0.34)
+
+# --- Buttons ---
+# A Mold pill behind the button text. Returns the face, for effects.
+func _skin_button(btn: Button, color: Color, text_color: Color) -> Control:
+    for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+        var empty = StyleBoxEmpty.new()
+        empty.content_margin_left = 22
+        empty.content_margin_right = 22
+        empty.content_margin_top = 8
+        empty.content_margin_bottom = 8
+        btn.add_theme_stylebox_override(state, empty)
+    for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
+        btn.add_theme_color_override(state, text_color)
+    var face = _fit_part(btn, MoldShape.rectangle(Vector2(100, 100), 1.0), MoldStyle.dual_directional(color.lightened(0.2), color.darkened(0.35), Vector3.UP, MoldStyle.GradientSpace.OBJECT))
+    var rim = _fit_part(btn, MoldShape.rectangle_rim(Vector2(100, 100), 1.5, 1.0), MoldStyle.opaque(color.lightened(0.45)))
+    for part in [face, rim]:
+        part.show_behind_parent = true
+    btn.mouse_entered.connect(func(): btn.create_tween().tween_property(face, "self_modulate", Color(1.25, 1.25, 1.25), 0.12))
+    btn.mouse_exited.connect(func(): btn.create_tween().tween_property(face, "self_modulate", Color.WHITE, 0.12))
+    btn.button_down.connect(func(): face.self_modulate = Color(0.8, 0.8, 0.8))
+    btn.button_up.connect(func(): face.self_modulate = Color(1.25, 1.25, 1.25))
+    return face
+
+# --- Reward panel ---
+func _skin_reward_panel(panel: PanelContainer, title: Label) -> void:
+    # Keep the content margins, drop the flat panel, and draw a Mold frame behind it.
+    const MARGIN = 22
+    var empty = StyleBoxEmpty.new()
+    empty.set_content_margin_all(MARGIN)
+    panel.add_theme_stylebox_override("panel", empty)
+    # PanelContainer fits children to its content area, so a plain Control holds
+    # the frame and pushes it back out over the margins.
+    var holder = Control.new()
+    holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    panel.add_child(holder)
+    panel.move_child(holder, 0)
+    var frame = Control.new()
+    frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    frame.set_anchors_preset(Control.PRESET_FULL_RECT)
+    frame.set_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, -MARGIN)
+    holder.add_child(frame)
+    _fit_part(frame, MoldShape.rectangle(Vector2(100, 100), 0.06), MoldStyle.dual_directional(Color(0.13, 0.1, 0.2, 0.96), Color(0.05, 0.04, 0.09, 0.96), Vector3.UP, MoldStyle.GradientSpace.OBJECT, MoldStyle.BlendMode.TRANSPARENT))
+    var rim = _fit_part(frame, MoldShape.rectangle_rim(Vector2(100, 100), 1.5, 0.06), MoldStyle.transparent(Color(GOLD, 0.7)))
+    _loop(rim, 2.6, func(t): rim.modulate.a = 0.6 + 0.4 * _wave(t))
+    # A gold diamond on each corner.
+    for corner in [Control.PRESET_TOP_LEFT, Control.PRESET_TOP_RIGHT, Control.PRESET_BOTTOM_LEFT, Control.PRESET_BOTTOM_RIGHT]:
+        var pin = MoldUiLayer.new()
+        pin.set_anchors_preset(corner)
+        frame.add_child(pin)
+        pin.create(MoldShape.regular_polygon(4, 7, 0.2), MoldStyle.dual_radial(GOLD.lightened(0.3), GOLD.darkened(0.3)))
+    title.add_theme_font_size_override("font_size", 20)
+    title.add_theme_color_override("font_color", GOLD)
+    title.add_theme_color_override("font_outline_color", INK)
+    title.add_theme_constant_override("outline_size", 6)
+    # Fade in after the victory effects, then type the title out.
+    var arrive = func():
+        if not panel.visible:
+            return
+        panel.modulate.a = 0.0
+        title.visible_ratio = 0.0
+        var reveal = func():
+            var tween = panel.create_tween()
+            tween.tween_property(panel, "modulate:a", 1.0, 0.25)
+            tween.tween_property(title, "visible_ratio", 1.0, 0.4)
+        _queue(0.0, reveal)
+    panel.visibility_changed.connect(arrive)
+
+# --- Energy orbs ---
+func _skin_energy(label: Label) -> void:
+    # The text stays for layout and tests; orbs are drawn in its place.
+    label.self_modulate.a = 0.0
+    label.custom_minimum_size = Vector2(demo.MAX_ENERGY * 26 + 8, 30)
+    energy_layer = MoldUiLayer.new()
+    energy_layer.set_anchors_preset(Control.PRESET_CENTER_LEFT)
+    label.add_child(energy_layer)
+
+func _orb_point(i: int) -> Vector2:
+    return Vector2(14 + i * 26, 0)
+
+func update_energy(energy: int, max_energy: int) -> void:
+    if energy_orbs.size() != max_energy:
+        energy_layer.clear()
+        energy_orbs.clear()
+        for i in max_energy:
+            var glow = energy_layer.create(MoldShape.disc(15), MoldStyle.dual_radial(Color(GOLD, 0.45), Color(GOLD, 0.0), MoldStyle.BlendMode.TRANSPARENT))
+            glow.set_position(_orb_point(i))
+            var socket = energy_layer.create(MoldShape.disc(10), MoldStyle.opaque(Color(0.1, 0.08, 0.14)), 1)
+            socket.set_position(_orb_point(i))
+            var ring = energy_layer.create(MoldShape.disc_rim(10, 2), MoldStyle.opaque(GOLD.darkened(0.3)), 2)
+            ring.set_position(_orb_point(i))
+            var fill = energy_layer.create(MoldShape.disc(7), MoldStyle.dual_radial(Color(1.0, 0.97, 0.8), GOLD.darkened(0.15)), 3)
+            fill.set_position(_orb_point(i))
+            var halo = glow.control
+            _loop(halo, 1.8, func(t): halo.scale = Vector2.ONE * (1.0 + 0.15 * _wave(t, i * 0.2)))
+            energy_orbs.append([fill.control, halo])
+    _nudge_end_turn(demo.phase == "player_turn" and not demo.hand.any(func(id): return demo.CARDS[id]["cost"] <= energy))
+    if energy == shown_energy:
+        return
+    var previous = shown_energy
+    shown_energy = energy
+    for i in energy_orbs.size():
+        var fill: Control = energy_orbs[i][0]
+        var halo: Control = energy_orbs[i][1]
+        var lit = i < energy
+        var was_lit = i < previous
+        halo.visible = lit
+        if lit and not was_lit:
+            # Refilled: the orb pops back in.
+            fill.visible = true
+            fill.create_tween().tween_property(fill, "scale", Vector2.ONE, 0.3).from(Vector2.ZERO).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT).set_delay(i * 0.06)
+        elif was_lit and not lit and previous >= 0:
+            # Spent: the orb bursts and empties.
+            _sparks(overlay.get_global_transform().affine_inverse() * (energy_layer.get_global_transform() * _orb_point(i)), GOLD, 8, 90.0, 120.0, 0.4, 2.0)
+            var tween = fill.create_tween()
+            tween.tween_property(fill, "scale", Vector2.ZERO, 0.2).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+            tween.tween_callback(func(): fill.visible = false)
+        else:
+            fill.visible = lit
+            fill.scale = Vector2.ONE
+
+func _nudge_end_turn(on: bool) -> void:
+    if on == (end_turn_nudge != null):
+        return
+    if end_turn_nudge:
+        end_turn_nudge.kill()
+        end_turn_nudge = null
+        end_turn_face.modulate = Color.WHITE
+        return
+    end_turn_nudge = end_turn_face.create_tween().set_loops()
+    end_turn_nudge.tween_property(end_turn_face, "modulate", Color(1.35, 1.25, 1.0), 0.5).set_trans(Tween.TRANS_SINE)
+    end_turn_nudge.tween_property(end_turn_face, "modulate", Color.WHITE, 0.5).set_trans(Tween.TRANS_SINE)
 
 # --- Enemy HP bar ---
 func _skin_hp_bar(bar: ProgressBar) -> void:
@@ -571,50 +804,50 @@ func _float_text(at: Vector2, text: String, color: Color, font_size := 24) -> vo
     tween.tween_property(label, "modulate:a", 0.0, 0.3).set_delay(0.45)
     tween.chain().tween_callback(label.queue_free)
 
-func _fly_card(card: Dictionary, text: String, from: Vector2, to: Vector2) -> void:
-    var ghost = MoldUiLayer.new()
-    ghost.size = CARD_SIZE
-    ghost.pivot_offset = CARD_SIZE * 0.5
-    ghost.position = from
-    overlay.add_child(ghost)
-    _draw_card_face(ghost, card, true)
-    var label = Label.new()
-    label.text = text
-    label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-    label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-    label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-    label.position = Vector2(8, 8)
-    label.size = CARD_SIZE - Vector2(16, 16)
-    ghost.add_child(label)
+# Lifts the played card out of its slot into the overlay and flies it at the target.
+# The demo frees the slot on its next redraw; the view lives on until it lands.
+func _fly_card(view_ref: WeakRef, card: Dictionary, to: Vector2) -> void:
+    var view = view_ref.get_ref()
+    if view == null:
+        return
+    # Drop the hover pose first so the flight starts from the card's resting rect.
+    view.set_meta("flying", true)
+    view.scale = Vector2.ONE
+    view.pivot_offset = CARD_SIZE * 0.5
+    var from = _point_of(view, Vector2.ZERO)
+    view.disabled = true
+    view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    view.z_index = 1
+    view.reparent(overlay)
+    view.set_anchors_preset(Control.PRESET_TOP_LEFT)
+    view.size = CARD_SIZE
+    view.position = from
     # Rise a little, then swoop to the target and shrink away.
-    var tween = ghost.create_tween()
-    tween.tween_property(ghost, "position:y", from.y - 18, 0.08).set_ease(Tween.EASE_OUT)
-    tween.tween_property(ghost, "position", to - CARD_SIZE * 0.5, 0.22).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-    tween.parallel().tween_property(ghost, "scale", Vector2.ONE * 0.4, 0.22)
-    tween.parallel().tween_property(ghost, "rotation", 0.3 if to.x > from.x else -0.3, 0.22)
-    tween.parallel().tween_property(ghost, "modulate:a", 0.0, 0.1).set_delay(0.12)
-    tween.tween_callback(ghost.queue_free)
+    var tween = view.create_tween()
+    tween.tween_property(view, "position:y", from.y - 18, 0.08).set_ease(Tween.EASE_OUT)
+    tween.tween_property(view, "position", to - CARD_SIZE * 0.5, 0.22).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+    tween.parallel().tween_property(view, "scale", Vector2.ONE * 0.4, 0.22)
+    tween.parallel().tween_property(view, "rotation", 0.3 if to.x > from.x else -0.3, 0.22)
+    tween.parallel().tween_property(view, "modulate:a", 0.0, 0.1).set_delay(0.12)
+    tween.tween_callback(view.queue_free)
     # A trail of motes along the swoop.
-    var trail = ghost.create_tween().set_parallel()
+    var trail = view.create_tween().set_parallel()
     var tint = _card_tint(card).lightened(0.5)
     for i in 6:
-        trail.tween_callback(func(): _ring(ghost.position + CARD_SIZE * 0.5, tint, 0.3, MoldShape.disc(5))).set_delay(0.08 + i * 0.035)
+        trail.tween_callback(func(): _ring(view.position + CARD_SIZE * 0.5, tint, 0.3, MoldShape.disc(5))).set_delay(0.08 + i * 0.035)
 
 # --- Game events ---
 func _on_card_played(card_id: String, hand_index: int) -> void:
     var card: Dictionary = demo.CARDS[card_id]
-    var from = _point_of(demo.hand_box) - CARD_SIZE * 0.5
-    var text = card["name"]
-    # The hand is not redrawn yet, so the button at hand_index is the card played.
-    var buttons = demo.hand_box.get_children()
-    if hand_index < buttons.size() and not buttons[hand_index].is_queued_for_deletion():
-        var btn: Button = buttons[hand_index]
-        from = _point_of(btn, Vector2.ZERO)
-        text = btn.text
-        btn.modulate.a = 0.0
     var to = _enemy_point() if card.has("damage") or card.has("burn") else _player_point()
-    # The card leaves at once; what it does waits until it lands.
-    _fly_card(card, text, from, to)
+    # The hand is not redrawn yet, so the slot at hand_index holds the card played.
+    var slots = demo.hand_box.get_children()
+    if hand_index < slots.size() and not slots[hand_index].is_queued_for_deletion():
+        var view = slots[hand_index].get_node_or_null("CardView")
+        if view:
+            # Deferred: this event can fire inside the view's own `pressed` signal.
+            _fly_card.call_deferred(weakref(view), card, to)
+    # What the card does waits until it lands.
     busy_until = maxf(busy_until, Time.get_ticks_msec() / 1000.0 + 0.3)
 
 func _on_damage_dealt(target: String, amount: int, blocked: int, hp: int, source: String) -> void:
