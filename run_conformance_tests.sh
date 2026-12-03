@@ -101,7 +101,12 @@ echo "Running MCP App and auth checks..."
 node tests/mcp_app_test.mjs http://127.0.0.1:9093/sse "$APP_TOKEN"
 APP_EXIT_CODE=$?
 
-for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE $APP_EXIT_CODE; do
+# C# examples compile against GodotSharp (skipped when dotnet is not installed)
+echo "Running the C# compile check..."
+./tests/csharp/compile_check.sh
+CSHARP_EXIT_CODE=$?
+
+for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE $APP_EXIT_CODE $CSHARP_EXIT_CODE; do
     if [ $TEST_EXIT_CODE -eq 0 ]; then
         TEST_EXIT_CODE=$code
     fi

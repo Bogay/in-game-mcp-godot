@@ -36,6 +36,8 @@ res://
 │   ├── game_tools_test.mjs          # Checks game-wide tools, exposed members and game events
 │   ├── vn_input_test.mjs            # Checks the visual novel's input requests and reader waits
 │   ├── skills_test.mjs              # Checks skills: digests, dynamic skills, directories, legacy reads
+│   ├── mcp_app_test.mjs             # Checks the MCP App demo and the bearer token
+│   ├── csharp/compile_check.sh      # Compiles the C# examples against GodotSharp (needs dotnet)
 │   └── aoe_tasks_test.mjs           # Checks task-capable AoE tools in the real game
 ├── bin/                             # Optional repo-local Godot binary (git-ignored)
 └── addons/mcp_server/
@@ -393,6 +395,8 @@ public partial class MyCSGameTool : Node
     }
 }
 ```
+`./tests/csharp/compile_check.sh` compiles every `.cs` file under `addons/mcp_server` against GodotSharp from NuGet (no .NET editor build needed; `./run_conformance_tests.sh` runs it when `dotnet` is installed).
+
 **Registration:**
 ```csharp
 var myTool = new MyCSGameTool();

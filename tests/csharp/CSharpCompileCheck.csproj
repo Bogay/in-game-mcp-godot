@@ -1,0 +1,21 @@
+<!--
+  Compiles the addon's C# examples against the GodotSharp API without the .NET
+  editor build. Run with: ./tests/csharp/compile_check.sh
+  Keep the SDK version in step with the Godot version you target.
+-->
+<Project Sdk="Godot.NET.Sdk/4.7.2">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Nullable>disable</Nullable>
+    <!-- No Source Link: it reads git config, which sandboxes may block. -->
+    <EnableSourceLink>false</EnableSourceLink>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <!-- Godot.NET.Sdk looks for project.godot; this project only compiles. -->
+    <GodotProjectDir>$(MSBuildThisFileDirectory)../../</GodotProjectDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../addons/mcp_server/**/*.cs" />
+  </ItemGroup>
+</Project>

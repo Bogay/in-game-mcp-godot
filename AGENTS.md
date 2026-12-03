@@ -70,6 +70,7 @@ The server utilizes a decoupled architecture routing requests to specialized reg
 * **Constraint:** GDScript engine-specialized data types (`Vector2`, `Vector3`, `Transform2D`, `Color`) cannot be serialized directly by standard JSON engines.
 * **Standard:**
   * Every tool's input schema must conform to explicit, structured JSON parameters.
+  * Run `./tests/csharp/compile_check.sh` after changing any `.cs` file; the .NET editor is not needed.
   * When writing tools in **C#**, you **MUST NOT** use generic C# types (`System.Collections.Generic.Dictionary`). You must exclusively use `Godot.Collections.Dictionary` and `Godot.Collections.Array` to maintain native Variant compliance over the interop layer.
 
 ### C. Guarding the Context Window
@@ -152,6 +153,8 @@ res://
 │   ├── game_tools_test.mjs          # Game-wide tools, exposed members and the events extension
 │   ├── vn_input_test.mjs            # Visual novel input requests and reader waits (port 9092)
 │   ├── skills_test.mjs              # Skills: digests, dynamic skills, directories, legacy reads
+│   ├── mcp_app_test.mjs             # MCP App demo and bearer token (port 9093)
+│   ├── csharp/compile_check.sh      # Compiles the C# examples against GodotSharp (needs dotnet)
 │   ├── lib/mcp_http.mjs             # Raw 2026-07-28 HTTP helpers shared by the tests
 │   └── aoe_tasks_test.mjs           # Task checks against the running AoE demo (port 9091)
 ├── bin/                             # Optional repo-local Godot binary (git-ignored, tried first by the test runner)
