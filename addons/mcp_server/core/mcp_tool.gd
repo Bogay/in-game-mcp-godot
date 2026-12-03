@@ -31,6 +31,13 @@ func get_annotations() -> Dictionary:
 func get_output_schema() -> Dictionary:
     return {}
 
+## Task-augmented execution (spec 2025-11-25): "forbidden" (default),
+## "optional" or "required". When a client calls the tool as a task, execute()
+## runs in the background and may await game events before returning.
+## Use MCPServer.get_task_id(args) to tell whether this call is a task.
+func get_task_support() -> String:
+    return "forbidden"
+
 func to_manifest() -> Dictionary:
     var manifest = {
         "name": get_tool_name(),
@@ -46,6 +53,9 @@ func to_manifest() -> Dictionary:
     var output_schema = get_output_schema()
     if not output_schema.is_empty():
         manifest["outputSchema"] = output_schema
+    var task_support = get_task_support()
+    if task_support != "forbidden":
+        manifest["execution"] = { "taskSupport": task_support }
     var meta = get_tool_metadata()
     if not meta.is_empty():
         manifest["_meta"] = meta

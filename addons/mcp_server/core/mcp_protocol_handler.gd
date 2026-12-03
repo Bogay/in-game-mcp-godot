@@ -8,6 +8,12 @@ const SUPPORTED_PROTOCOL_VERSIONS: PackedStringArray = ["2025-11-25", "2025-06-1
 const LATEST_PROTOCOL_VERSION := "2025-11-25"
 ## First revision that removed JSON-RPC batching.
 const NO_BATCHING_SINCE := "2025-06-18"
+## First revision with tasks (experimental).
+const TASKS_SINCE := "2025-11-25"
+## _meta key that links a message to its task.
+const RELATED_TASK_META_KEY := "io.modelcontextprotocol/related-task"
+
+const MCPTaskStore = preload("res://addons/mcp_server/core/mcp_task_store.gd")
 
 # Handshake states: 0 = Uninitialized, 1 = Initializing, 2 = Initialized
 var handshake_states: Dictionary = {}
@@ -22,6 +28,9 @@ var conformance_mode: bool = false
 # Client-bound request tracking
 var pending_requests: Dictionary = {}
 
+## Tasks created by task-augmented tools/call requests.
+var task_store = MCPTaskStore.new()
+
 # Simple Promise helper class for coroutine awaiting
 class Promise extends RefCounted:
     signal completed(result: Dictionary)
@@ -31,6 +40,18 @@ class Promise extends RefCounted:
 func _init(p_tool_registry: RefCounted, p_resource_registry: RefCounted) -> void:
     tool_registry = p_tool_registry
     resource_registry = p_resource_registry
+    task_store.status_changed.connect(_on_task_status_changed)
+
+## notifications/tasks/status is optional; we send it so clients need not poll.
+func _on_task_status_changed(session_id: String, task: Dictionary) -> void:
+    request_sent.emit(session_id, {
+        "jsonrpc": "2.0",
+        "method": "notifications/tasks/status",
+        "params": task
+    })
+
+func session_supports_tasks(session_id: String) -> bool:
+    return get_session_version(session_id) >= TASKS_SINCE
 
 static func is_supported_version(version: String) -> bool:
     return SUPPORTED_PROTOCOL_VERSIONS.has(version)
@@ -48,10 +69,12 @@ func get_session_version(session_id: String) -> String:
 
 ## Forgets all per-session state (handshake, version).
 func close_session(session_id: String) -> void:
+    task_store.drop_session(session_id)
     handshake_states.erase(session_id)
     session_versions.erase(session_id)
 
 func reset_sessions() -> void:
+    task_store.clear()
     handshake_states.clear()
     session_versions.clear()
 
@@ -152,6 +175,12 @@ func _process_single_message(session_id: String, message: Dictionary) -> Variant
                     "listChanged": true
                 }
             }
+            if protocol_version >= TASKS_SINCE:
+                capabilities["tasks"] = {
+                    "list": {},
+                    "cancel": {},
+                    "requests": { "tools": { "call": {} } }
+                }
             # Advertise additional capabilities in conformance mode to pass all checks
             if conformance_mode:
                 capabilities["prompts"] = {
@@ -242,6 +271,25 @@ func _process_single_message(session_id: String, message: Dictionary) -> Variant
             arguments["_meta"] = meta
             
             var tool = tool_registry.available_tools[tool_name]
+            
+            # Task-augmented call (2025-11-25): answer now, run the tool in the background.
+            var task_params = params.get("task")
+            var wants_task = task_params is Dictionary and session_supports_tasks(session_id)
+            var task_support = tool_registry.get_task_support(tool)
+            if wants_task and task_support == "forbidden":
+                return _make_error_dict(id, -32601, "Tool '%s' does not support task-augmented execution" % tool_name)
+            if not wants_task and task_support == "required":
+                return _make_error_dict(id, -32601, "Tool '%s' requires task-augmented execution (taskSupport: 'required')" % tool_name)
+            if wants_task:
+                var record = task_store.create(session_id, tool_name, tool, task_params.get("ttl"))
+                meta[RELATED_TASK_META_KEY] = { "taskId": record.task_id }
+                _run_task(record, tool, tool_name, arguments)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "task": task_store.to_dict(record) }
+                }
+            
             var execution_result = await tool_registry.execute_duck_tool(tool, arguments)
             
             if not (execution_result is Dictionary):
@@ -259,6 +307,12 @@ func _process_single_message(session_id: String, message: Dictionary) -> Variant
                 "id": id,
                 "result": execution_result
             }
+        "tasks/get", "tasks/result", "tasks/list", "tasks/cancel":
+            if not has_id:
+                return null
+            if not session_supports_tasks(session_id):
+                return _make_error_dict(id, -32601, "Method not found: %s (tasks need protocol version %s)" % [method, TASKS_SINCE])
+            return await _handle_task_method(session_id, id, method, message.get("params"))
         "resources/list":
             if not has_id:
                 return null
@@ -463,6 +517,68 @@ func _process_single_message(session_id: String, message: Dictionary) -> Variant
             if has_id:
                 return _make_error_dict(id, -32601, "Method not found: %s" % method)
             return null
+
+## Runs a task's tool call to completion. Not awaited by the caller.
+func _run_task(record, tool: Object, tool_name: String, arguments: Dictionary) -> void:
+    var result = await tool_registry.execute_duck_tool(tool, arguments)
+    if not (result is Dictionary):
+        result = MCPTaskStore._error_result("Tool did not return a valid dictionary response")
+    else:
+        result = tool_registry.finalize_tool_result(tool, result)
+    tool_called.emit(tool_name, arguments, result)
+    if result.get("isError", false) == true:
+        task_store.set_status(record, MCPTaskStore.STATUS_FAILED, _first_text(result), result)
+    else:
+        task_store.set_status(record, MCPTaskStore.STATUS_COMPLETED, "", result)
+
+func _handle_task_method(session_id: String, id: Variant, method: String, params: Variant) -> Dictionary:
+    if not (params is Dictionary):
+        params = {}
+    if method == "tasks/list":
+        var page = task_store.list_tasks(session_id, params.get("cursor"))
+        if page.is_empty():
+            return _make_error_dict(id, -32602, "Invalid cursor")
+        var list_result = { "tasks": page["tasks"] }
+        if page["nextCursor"] != "":
+            list_result["nextCursor"] = page["nextCursor"]
+        return { "jsonrpc": "2.0", "id": id, "result": list_result }
+    
+    var task_id = params.get("taskId")
+    if not (task_id is String) or task_id == "":
+        return _make_error_dict(id, -32602, "Invalid params: missing taskId")
+    var record = task_store.get_task(session_id, task_id)
+    if record == null:
+        return _make_error_dict(id, -32602, "Task not found: %s" % task_id)
+    
+    match method:
+        "tasks/get":
+            return { "jsonrpc": "2.0", "id": id, "result": task_store.to_dict(record) }
+        "tasks/cancel":
+            if MCPTaskStore.is_terminal(record.status):
+                return _make_error_dict(id, -32602, "Cannot cancel task in terminal status: %s" % record.status)
+            task_store.set_status(record, MCPTaskStore.STATUS_CANCELLED, "Client cancelled the task.",
+                MCPTaskStore._error_result("Task was cancelled by the client."))
+            return { "jsonrpc": "2.0", "id": id, "result": task_store.to_dict(record) }
+        _: # tasks/result blocks until the task is terminal
+            while not MCPTaskStore.is_terminal(record.status) and task_store.has_task(record.task_id):
+                await record.changed
+            if not MCPTaskStore.is_terminal(record.status):
+                return _make_error_dict(id, -32602, "Task not found: %s (expired)" % task_id)
+            var payload: Dictionary = record.result.duplicate(true)
+            var result_meta = payload.get("_meta", {})
+            if not (result_meta is Dictionary):
+                result_meta = {}
+            result_meta[RELATED_TASK_META_KEY] = { "taskId": record.task_id }
+            payload["_meta"] = result_meta
+            return { "jsonrpc": "2.0", "id": id, "result": payload }
+
+static func _first_text(result: Dictionary) -> String:
+    var content = result.get("content", [])
+    if content is Array:
+        for item in content:
+            if item is Dictionary and item.get("type") == "text":
+                return str(item.get("text", ""))
+    return ""
 
 func _make_error_dict(id: Variant, code: int, message: String) -> Dictionary:
     return {

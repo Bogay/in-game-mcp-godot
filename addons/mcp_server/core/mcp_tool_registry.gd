@@ -48,6 +48,9 @@ class ProxyMCPTool extends MCPTool:
     func get_tool_metadata() -> Dictionary:
         return _forward("get_tool_metadata", "GetToolMetadata", {})
         
+    func get_task_support() -> String:
+        return _forward("get_task_support", "GetTaskSupport", "forbidden")
+        
     func execute(args: Dictionary) -> Dictionary:
         if _base_tool.has_method("execute"):
             @warning_ignore("redundant_await")
@@ -192,6 +195,16 @@ func _get_duck_output_schema(tool: Object) -> Dictionary:
         return {}
     return _normalize_object_schema(schema)
 
+const TASK_SUPPORT_VALUES: PackedStringArray = ["forbidden", "optional", "required"]
+
+## "forbidden", "optional" or "required". Unknown values fall back to "forbidden".
+func get_task_support(tool: Object) -> String:
+    var value = str(_call_duck(tool, "get_task_support", "GetTaskSupport", "forbidden"))
+    if not TASK_SUPPORT_VALUES.has(value):
+        push_warning("[MCP Tool Registry] Tool '%s': invalid taskSupport '%s', using 'forbidden'." % [_get_duck_tool_name(tool), value])
+        return "forbidden"
+    return value
+
 func _get_duck_manifest(tool: Object) -> Dictionary:
     var manifest: Dictionary
     if tool.has_method("to_manifest") or tool.has_method("ToManifest"):
@@ -211,6 +224,9 @@ func _get_duck_manifest(tool: Object) -> Dictionary:
         var output_schema = _get_duck_output_schema(tool)
         if not output_schema.is_empty():
             manifest["outputSchema"] = output_schema
+        var task_support = get_task_support(tool)
+        if task_support != "forbidden":
+            manifest["execution"] = { "taskSupport": task_support }
         
         var meta = {}
         if tool.has_method("get_tool_metadata"):
@@ -222,6 +238,13 @@ func _get_duck_manifest(tool: Object) -> Dictionary:
             
         if not meta.is_empty():
             manifest["_meta"] = meta
+    
+    # Keep the advertised taskSupport in sync with what tools/call enforces.
+    var support = get_task_support(tool)
+    if support == "forbidden":
+        manifest.erase("execution")
+    else:
+        manifest["execution"] = { "taskSupport": support }
     
     # Normalize schemas even when the tool built its own manifest.
     manifest["inputSchema"] = _normalize_object_schema(manifest.get("inputSchema", {}))

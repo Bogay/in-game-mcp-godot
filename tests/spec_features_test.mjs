@@ -145,5 +145,150 @@ console.log("HTTP transport");
     check("CORS preflight allows DELETE", (options.headers.get("access-control-allow-methods") ?? "").includes("DELETE"));
 }
 
+console.log("Tasks (2025-11-25)");
+{
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+    // A session bound to one protocol version, with a small request helper.
+    async function session(version) {
+        const init = await post({
+            jsonrpc: "2.0", id: 1, method: "initialize",
+            params: { protocolVersion: version, capabilities: {}, clientInfo: { name: "tasks", version: "0" } },
+        });
+        const sid = init.session;
+        const headers = { "Mcp-Session-Id": sid, "MCP-Protocol-Version": version };
+        await post({ jsonrpc: "2.0", method: "notifications/initialized" }, headers);
+        let nextId = 100;
+        const rpc = async (method, params) => (await post({ jsonrpc: "2.0", id: nextId++, method, params }, headers)).json;
+        return { sid, init: init.json, rpc };
+    }
+    const cleanups = async (s) => (await s.rpc("tools/call", { name: "test_task_cleanups", arguments: {} })).result.structuredContent.count;
+
+    const s = await session("2025-11-25");
+    check("tasks capability on 2025-11-25", !!s.init.result.capabilities.tasks?.requests?.tools?.call
+        && !!s.init.result.capabilities.tasks?.cancel && !!s.init.result.capabilities.tasks?.list);
+    const old = await session("2025-06-18");
+    check("no tasks capability on 2025-06-18", !("tasks" in old.init.result.capabilities));
+
+    const tools = Object.fromEntries((await s.rpc("tools/list", {})).result.tools.map((t) => [t.name, t]));
+    check("taskSupport advertised in execution", tools.test_task_wait?.execution?.taskSupport === "optional"
+        && tools.test_task_required?.execution?.taskSupport === "required");
+    check("forbidden tools have no execution field", !("execution" in tools.test_simple_text));
+
+    // Create, poll, fetch result
+    const started = Date.now();
+    const created = await s.rpc("tools/call", { name: "test_task_wait", arguments: { ms: 400 }, task: { ttl: 60000 } });
+    const task = created.result?.task;
+    check("task call returns CreateTaskResult right away", task?.status === "working" && Date.now() - started < 300, JSON.stringify(created));
+    check("task fields are well-formed", /^[0-9a-f]{32}$/.test(task?.taskId ?? "") && ISO.test(task?.createdAt ?? "")
+        && ISO.test(task?.lastUpdatedAt ?? "") && task?.ttl === 60000 && task?.pollInterval > 0, JSON.stringify(task));
+    const polled = await s.rpc("tasks/get", { taskId: task.taskId });
+    check("tasks/get reports working", polled.result?.status === "working", JSON.stringify(polled));
+    const result = await s.rpc("tasks/result", { taskId: task.taskId });
+    check("tasks/result waits for the tool", Date.now() - started >= 350, `${Date.now() - started} ms`);
+    check("tasks/result returns the tool result", result.result?.content?.[0]?.text === "waited", JSON.stringify(result));
+    check("tasks/result carries related-task _meta",
+        result.result?._meta?.["io.modelcontextprotocol/related-task"]?.taskId === task.taskId);
+    check("tasks/get reports completed", (await s.rpc("tasks/get", { taskId: task.taskId })).result?.status === "completed");
+
+    const clamped = await s.rpc("tools/call", { name: "test_task_wait", arguments: { ms: 1 }, task: { ttl: 1 } });
+    check("tiny ttl is clamped to the minimum", clamped.result?.task?.ttl === 10000, JSON.stringify(clamped.result));
+    const defaulted = await s.rpc("tools/call", { name: "test_task_wait", arguments: { ms: 1 }, task: {} });
+    check("missing ttl gets the default", defaulted.result?.task?.ttl === 300000, JSON.stringify(defaulted.result));
+
+    // taskSupport enforcement
+    const required = await s.rpc("tools/call", { name: "test_task_required", arguments: {} });
+    check("required tool without task is -32601", required.error?.code === -32601, JSON.stringify(required));
+    const forbidden = await s.rpc("tools/call", { name: "test_simple_text", arguments: {}, task: {} });
+    check("forbidden tool with task is -32601", forbidden.error?.code === -32601, JSON.stringify(forbidden));
+    const sync = await s.rpc("tools/call", { name: "test_task_wait", arguments: { ms: 1 } });
+    check("optional tool still works without a task", sync.result?.content?.[0]?.text === "waited", JSON.stringify(sync));
+
+    // Older sessions ignore task metadata and have no tasks/* methods
+    const oldCall = await old.rpc("tools/call", { name: "test_task_wait", arguments: { ms: 1 }, task: {} });
+    check("2025-06-18 session ignores task metadata", oldCall.result?.content?.[0]?.text === "waited", JSON.stringify(oldCall));
+    check("2025-06-18 session has no tasks/get", (await old.rpc("tasks/get", { taskId: task.taskId })).error?.code === -32601);
+
+    // Failure
+    const failing = (await s.rpc("tools/call", { name: "test_task_fail", arguments: {}, task: {} })).result.task;
+    const failResult = await s.rpc("tasks/result", { taskId: failing.taskId });
+    const failTask = (await s.rpc("tasks/get", { taskId: failing.taskId })).result;
+    check("isError result fails the task", failResult.result?.isError === true && failTask?.status === "failed"
+        && failTask?.statusMessage === "boom", JSON.stringify(failTask));
+
+    // Cancellation reaches the game code
+    const before = await cleanups(s);
+    const forever = (await s.rpc("tools/call", { name: "test_task_forever", arguments: {}, task: {} })).result.task;
+    await sleep(100);
+    const running = (await s.rpc("tasks/get", { taskId: forever.taskId })).result;
+    check("tool can set a status message", running?.statusMessage === "running", JSON.stringify(running));
+    const cancelled = await s.rpc("tasks/cancel", { taskId: forever.taskId });
+    check("tasks/cancel returns cancelled task", cancelled.result?.status === "cancelled", JSON.stringify(cancelled));
+    const again = await s.rpc("tasks/cancel", { taskId: forever.taskId });
+    check("cancelling a finished task is -32602", again.error?.code === -32602, JSON.stringify(again));
+    const cancelledResult = await s.rpc("tasks/result", { taskId: forever.taskId });
+    check("cancelled task result is an error", cancelledResult.result?.isError === true, JSON.stringify(cancelledResult));
+    await sleep(150);
+    check("tool loop sees cancellation and cleans up", (await cleanups(s)) === before + 1);
+
+    // Isolation, listing, errors
+    const other = await session("2025-11-25");
+    const stolen = await other.rpc("tasks/get", { taskId: task.taskId });
+    check("other sessions cannot see the task", stolen.error?.code === -32602, JSON.stringify(stolen));
+    const listed = (await s.rpc("tasks/list", {})).result?.tasks?.map((t) => t.taskId) ?? [];
+    check("tasks/list shows own tasks", listed.includes(task.taskId) && listed.includes(forever.taskId));
+    check("tasks/list of another session is empty", (await other.rpc("tasks/list", {})).result?.tasks?.length === 0);
+    check("invalid cursor is -32602", (await s.rpc("tasks/list", { cursor: "nope" })).error?.code === -32602);
+    check("unknown task is -32602", (await s.rpc("tasks/get", { taskId: "deadbeef" })).error?.code === -32602);
+
+    // A replaced tool fails its running tasks (scene reload)
+    const orphan = (await s.rpc("tools/call", { name: "test_task_forever", arguments: {}, task: {} })).result.task;
+    await s.rpc("tools/call", { name: "test_task_reload_tools", arguments: {} });
+    let orphanStatus = null;
+    for (let i = 0; i < 30 && orphanStatus?.status !== "failed"; i++) {
+        await sleep(100);
+        orphanStatus = (await s.rpc("tasks/get", { taskId: orphan.taskId })).result;
+    }
+    check("task fails when its tool is replaced", orphanStatus?.status === "failed", JSON.stringify(orphanStatus));
+
+    // Ending the session cancels its tasks and stops the game code
+    const beforeDelete = await cleanups(other);
+    const dying = await session("2025-11-25");
+    await dying.rpc("tools/call", { name: "test_task_forever", arguments: {}, task: {} });
+    await sleep(100);
+    await fetch(URL_, { method: "DELETE", headers: { "Mcp-Session-Id": dying.sid } });
+    await sleep(150);
+    check("DELETE cancels the session's tasks", (await cleanups(other)) === beforeDelete + 1);
+
+    // Expiry: finished tasks are dropped after ttl; running ones fail and stop (min ttl is 10 s)
+    const beforeExpiry = await cleanups(other);
+    const done = (await other.rpc("tools/call", { name: "test_task_wait", arguments: { ms: 1 }, task: { ttl: 1 } })).result.task;
+    const stuck = (await other.rpc("tools/call", { name: "test_task_forever", arguments: {}, task: { ttl: 1 } })).result.task;
+    await other.rpc("tasks/result", { taskId: done.taskId });
+    await sleep(11000);
+    check("finished task is dropped after ttl", (await other.rpc("tasks/get", { taskId: done.taskId })).error?.code === -32602);
+    check("running task expires and is dropped", (await other.rpc("tasks/get", { taskId: stuck.taskId })).error?.code === -32602);
+    check("expired task stops the game code", (await cleanups(other)) === beforeExpiry + 1);
+
+    // The official SDK client drives the same flow (create, poll, result)
+    const client = new Client({ name: "spec-test-tasks", version: "0" });
+    const transport = new StreamableHTTPClientTransport(new URL(URL_));
+    await client.connect(transport);
+    await client.listTools();
+    const seen = [];
+    let final = null;
+    for await (const msg of client.experimental.tasks.callToolStream(
+        { name: "test_task_wait", arguments: { ms: 200 } }, undefined, { task: { ttl: 60000 } })) {
+        seen.push(msg.type);
+        if (msg.type === "result") final = msg.result;
+        if (msg.type === "error") final = { error: String(msg.error) };
+    }
+    check("SDK client: task created and result received", seen[0] === "taskCreated" && final?.content?.[0]?.text === "waited",
+        `${seen.join(",")} ${JSON.stringify(final)}`);
+    await transport.terminateSession();
+    await client.close();
+}
+
 console.log(failures === 0 ? "\nAll spec feature checks passed." : `\n${failures} check(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

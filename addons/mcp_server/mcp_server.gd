@@ -122,9 +122,20 @@ func _load_config() -> void:
             var val = arg.substr("--mcp-conformance-mode=".length()).to_lower()
             conformance_mode = val in ["true", "1", "yes"]
 
+## How often (ms) tasks are checked for expiry and for removed tools.
+const TASK_SWEEP_INTERVAL_MS := 500
+var _next_task_sweep_ms := 0
+
 func _process(_delta: float) -> void:
     if active_transport:
         active_transport.poll()
+    var now = Time.get_ticks_msec()
+    if now >= _next_task_sweep_ms:
+        _next_task_sweep_ms = now + TASK_SWEEP_INTERVAL_MS
+        protocol_handler.task_store.sweep(
+            func(tool_name: String, tool: Object) -> bool:
+                return tool_registry.available_tools.get(tool_name) == tool
+        )
 
 ## Starts the active transport and begins listening for incoming client connections.
 func start_server() -> bool:
@@ -185,7 +196,8 @@ func unregister_tool_name(tool_name: String) -> void:
 
 ## Thin wrapper registry for lambdas and inline functions.
 ## options: optional "title" (String), "annotations" (Dictionary with readOnlyHint,
-## destructiveHint, idempotentHint, openWorldHint) and "outputSchema" (Dictionary).
+## destructiveHint, idempotentHint, openWorldHint), "outputSchema" (Dictionary) and
+## "taskSupport" ("forbidden", "optional" or "required").
 func register_function(tool_name: String, desc: String, schema: Dictionary, target: Callable, metadata: Dictionary = {}, options: Dictionary = {}) -> void:
     tool_registry.register_function(tool_name, desc, schema, target, metadata, options)
 
@@ -196,6 +208,31 @@ func register_command_group(group: MCPCommandGroup) -> void:
 ## Unregisters all child tools of an MCPCommandGroup
 func unregister_command_group(group: MCPCommandGroup) -> void:
     tool_registry.unregister_command_group(group)
+
+# --- Tasks (spec 2025-11-25, experimental) ---
+
+## Returns the task ID when this tool call runs as a task, otherwise "".
+## Tools use it to decide whether to wait for the game outcome.
+func get_task_id(args: Dictionary) -> String:
+    var meta = args.get("_meta", {})
+    if not (meta is Dictionary):
+        return ""
+    var related = meta.get(protocol_handler.RELATED_TASK_META_KEY, {})
+    if related is Dictionary:
+        return str(related.get("taskId", ""))
+    return ""
+
+## False once the task was cancelled, expired, its session ended, or it finished.
+## Long-running tools poll this and stop their game-side work when it turns false.
+func is_task_active(task_id: String) -> bool:
+    var record = protocol_handler.task_store.get_task_any_session(task_id)
+    return record != null and not protocol_handler.MCPTaskStore.is_terminal(record.status)
+
+## Sets the human-readable progress message of a running task (e.g. "2/3 units arrived").
+func set_task_status_message(task_id: String, message: String) -> void:
+    var record = protocol_handler.task_store.get_task_any_session(task_id)
+    if record != null:
+        protocol_handler.task_store.set_message(record, message)
 
 # --- Broadcast and Notifications ---
 

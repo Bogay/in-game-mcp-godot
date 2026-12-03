@@ -11,6 +11,7 @@ func _ready() -> void:
     
     # 3. Fixtures for tests/spec_features_test.mjs (2025-06-18+ features)
     _register_spec_feature_tools()
+    _register_task_tools()
     
     print("[Conformance Runner] Ready. Waiting for conformance tests to connect on port %d..." % MCPServer.port)
 
@@ -56,6 +57,88 @@ func _register_spec_feature_tools() -> void:
     add_child(group)
     group.add_child(DuckAnnotatedTool.new())
     MCPServer.register_command_group(group)
+
+## How many task loops saw their task stop being active (game-side cleanup ran).
+var _task_cleanups := 0
+
+func _register_task_tools() -> void:
+    # Waits `ms` milliseconds, then succeeds. Works with or without a task.
+    MCPServer.register_function(
+        "test_task_wait",
+        "Waits, then returns. Task-capable.",
+        { "type": "object", "properties": { "ms": { "type": "integer", "default": 300 } } },
+        func(args: Dictionary) -> Dictionary:
+            await get_tree().create_timer(int(args.get("ms", 300)) / 1000.0).timeout
+            return { "content": [{ "type": "text", "text": "waited" }] },
+        {},
+        { "taskSupport": "optional", "annotations": { "readOnlyHint": true } }
+    )
+    
+    # Only callable as a task.
+    MCPServer.register_function(
+        "test_task_required",
+        "Must be called as a task.",
+        {},
+        func(_args: Dictionary) -> Dictionary:
+            return { "content": [{ "type": "text", "text": "ok" }] },
+        {},
+        { "taskSupport": "required", "annotations": { "readOnlyHint": true } }
+    )
+    
+    # Runs until its task is no longer active, then cleans up (like stopping units).
+    MCPServer.register_function(
+        "test_task_forever",
+        "Runs until cancelled.",
+        {},
+        func(args: Dictionary) -> Dictionary:
+            var task_id = MCPServer.get_task_id(args)
+            MCPServer.set_task_status_message(task_id, "running")
+            while MCPServer.is_task_active(task_id):
+                await get_tree().process_frame
+            _task_cleanups += 1
+            return { "content": [{ "type": "text", "text": "stopped" }] },
+        {},
+        { "taskSupport": "required" }
+    )
+    
+    # Reports how many task loops cleaned up. Lets tests see game-side cancellation.
+    MCPServer.register_function(
+        "test_task_cleanups",
+        "Returns the number of task cleanups.",
+        {},
+        func(_args: Dictionary) -> Dictionary:
+            return { "count": _task_cleanups },
+        {},
+        { "outputSchema": { "type": "object", "properties": { "count": { "type": "integer" } }, "required": ["count"] } }
+    )
+    
+    # Fails after one frame, so the task ends in "failed".
+    MCPServer.register_function(
+        "test_task_fail",
+        "Fails as a task.",
+        {},
+        func(_args: Dictionary) -> Dictionary:
+            await get_tree().process_frame
+            return { "isError": true, "content": [{ "type": "text", "text": "boom" }] },
+        {},
+        { "taskSupport": "optional" }
+    )
+    
+    # Re-registers test_task_forever, like a scene reload replacing its tools.
+    # Running tasks of the old tool must fail.
+    MCPServer.register_function(
+        "test_task_reload_tools",
+        "Replaces test_task_forever with a new instance.",
+        {},
+        func(_args: Dictionary) -> Dictionary:
+            var old_tool = MCPServer.available_tools["test_task_forever"]
+            MCPServer.unregister_tool_name("test_task_forever")
+            MCPServer.tool_registry.register_tool(_clone_dynamic_tool(old_tool))
+            return { "content": [{ "type": "text", "text": "reloaded" }] }
+    )
+
+func _clone_dynamic_tool(tool: DynamicMCPTool) -> DynamicMCPTool:
+    return DynamicMCPTool.new(tool._tool_name, tool._description, tool._schema, tool._target, tool._metadata, tool._options)
 
 # Not an MCPTool: only duck-typed PascalCase hooks, like a C# node would expose.
 class DuckAnnotatedTool extends Node:
