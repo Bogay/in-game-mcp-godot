@@ -1,43 +1,54 @@
 #!/bin/bash
 
-# Define cleanup function to kill Godot process on exit
+# Kill every Godot process we started when the script exits
+GODOT_PIDS=()
 cleanup() {
-    if [ -n "$GODOT_PID" ]; then
-        echo "Stopping Godot server (PID: $GODOT_PID)..."
-        kill "$GODOT_PID" 2>/dev/null
-        wait "$GODOT_PID" 2>/dev/null
-    fi
+    for pid in "${GODOT_PIDS[@]}"; do
+        echo "Stopping Godot server (PID: $pid)..."
+        kill "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+    done
 }
 trap cleanup EXIT
 
-echo "Starting Godot server in headless mode..."
-if [ -x ./bin/godot ]; then
-    ./bin/godot --headless --path . res://addons/mcp_server/examples/conformance_test_runner.tscn > godot_test_run.log 2>&1 &
-elif command -v godot &> /dev/null; then
-    godot --headless --path . res://addons/mcp_server/examples/conformance_test_runner.tscn > godot_test_run.log 2>&1 &
-elif command -v flatpak &> /dev/null && flatpak list | grep -q org.godotengine.Godot; then
-    flatpak run org.godotengine.Godot --headless --path . res://addons/mcp_server/examples/conformance_test_runner.tscn > godot_test_run.log 2>&1 &
-else
-    echo "Error: Neither 'godot' binary nor 'org.godotengine.Godot' flatpak was found."
-    exit 1
-fi
-GODOT_PID=$!
-
-# Wait for server to start up (listening on port 9090)
-echo "Waiting for port 9090 to open..."
-TIMEOUT=20
-while ! (echo > /dev/tcp/127.0.0.1/9090) >/dev/null 2>&1; do
-    sleep 0.5
-    TIMEOUT=$((TIMEOUT-1))
-    if [ $TIMEOUT -le 0 ]; then
-        echo "Error: Timed out waiting for Godot server to start."
+# start_godot <scene> <port> <log file>: runs a scene headless in the background
+start_godot() {
+    local scene=$1 port=$2 log=$3
+    if [ -x ./bin/godot ]; then
+        MCP_PORT=$port ./bin/godot --headless --path . "$scene" > "$log" 2>&1 &
+    elif command -v godot &> /dev/null; then
+        MCP_PORT=$port godot --headless --path . "$scene" > "$log" 2>&1 &
+    elif command -v flatpak &> /dev/null && flatpak list | grep -q org.godotengine.Godot; then
+        flatpak run --env=MCP_PORT=$port org.godotengine.Godot --headless --path . "$scene" > "$log" 2>&1 &
+    else
+        echo "Error: Neither 'godot' binary nor 'org.godotengine.Godot' flatpak was found."
         exit 1
     fi
-done
+    GODOT_PIDS+=($!)
+}
 
-echo "Godot server started successfully on port 9090."
+# wait_for_port <port>
+wait_for_port() {
+    local port=$1 timeout=40
+    echo "Waiting for port $port to open..."
+    while ! (echo > /dev/tcp/127.0.0.1/$port) >/dev/null 2>&1; do
+        sleep 0.5
+        timeout=$((timeout-1))
+        if [ $timeout -le 0 ]; then
+            echo "Error: Timed out waiting for Godot server on port $port."
+            exit 1
+        fi
+    done
+}
+
+echo "Starting Godot servers in headless mode..."
+start_godot res://addons/mcp_server/examples/conformance_test_runner.tscn 9090 godot_test_run.log
+start_godot res://addons/mcp_server/examples/aoe_demo.tscn 9091 godot_aoe_test_run.log
+wait_for_port 9090
+wait_for_port 9091
+echo "Godot servers started on ports 9090 (conformance runner) and 9091 (AoE demo)."
+
 echo "Running Model Context Protocol conformance tests..."
-
 # Run the @modelcontextprotocol/conformance server tests
 npx conformance server --url http://127.0.0.1:9090/sse
 TEST_EXIT_CODE=$?
@@ -46,16 +57,25 @@ TEST_EXIT_CODE=$?
 echo "Running spec feature checks..."
 node tests/spec_features_test.mjs http://127.0.0.1:9090/sse
 FEATURE_EXIT_CODE=$?
-if [ $TEST_EXIT_CODE -eq 0 ]; then
-    TEST_EXIT_CODE=$FEATURE_EXIT_CODE
-fi
+
+# Run task checks against the real AoE game simulation
+echo "Running AoE task checks..."
+node tests/aoe_tasks_test.mjs http://127.0.0.1:9091/sse
+AOE_EXIT_CODE=$?
+
+for code in $FEATURE_EXIT_CODE $AOE_EXIT_CODE; do
+    if [ $TEST_EXIT_CODE -eq 0 ]; then
+        TEST_EXIT_CODE=$code
+    fi
+done
 
 if [ $TEST_EXIT_CODE -ne 0 ]; then
     echo "=================== GODOT SERVER LOGS ==================="
     cat godot_test_run.log
+    echo "------------------------ AoE demo ------------------------"
+    cat godot_aoe_test_run.log
     echo "========================================================="
 fi
 
 echo "Tests completed with exit code: $TEST_EXIT_CODE"
 exit $TEST_EXIT_CODE
-

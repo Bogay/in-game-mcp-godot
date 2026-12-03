@@ -26,6 +26,8 @@ signal resource_depleted(resource_type: String, at: Vector2)
 # cargo_type is "food", "wood" or "gold"; at is the Town Center that took it.
 signal resource_deposited(player_id: int, cargo_type: String, amount: int, at: Vector2)
 signal unit_queued(building: AoEBuilding, unit_type: String)
+# A queued unit finished training. unit is null when the population cap blocked it.
+signal training_finished(building: AoEBuilding, unit_type: String, unit: AoEUnit)
 # reason is a short player-facing phrase, such as "Population cap".
 signal order_failed(player_id: int, reason: String, at: Vector2)
 # action is "move", "gather", "attack" or "build"; target is the point on the map.
@@ -244,7 +246,8 @@ func _simulate_buildings(delta: float) -> void:
 			
 			# Spawn unit near building
 			var spawn_pos = building.position + Vector2(randf_range(-30, 30), randf_range(40, 60))
-			_spawn_unit_internal(building.owner_id, unit_type, spawn_pos)
+			var unit = _spawn_unit_internal(building.owner_id, unit_type, spawn_pos)
+			training_finished.emit(building, unit_type, unit)
 
 # --- Unit Simulation (Steering + AI tasks) ---
 func _simulate_units(delta: float) -> void:
@@ -810,7 +813,8 @@ func _input(event: InputEvent) -> void:
 			queue_redraw()
 
 # --- Deferred State Mutations (Execution Rule) ---
-func _deferred_command_units(player_id: int, unit_ids: Array, action: String, target_pos: Vector2, target_id: int) -> void:
+## Returns the IDs of the units that accepted the order.
+func _deferred_command_units(player_id: int, unit_ids: Array, action: String, target_pos: Vector2, target_id: int) -> Array:
 	var units = unit_container.get_children()
 	var resources = resource_container.get_children()
 	var buildings = building_container.get_children()
@@ -851,13 +855,18 @@ func _deferred_command_units(player_id: int, unit_ids: Array, action: String, ta
 		# Every ordered unit got the same target, so the last one tells where it is.
 		var target = _find_entity_by_id(units, ordered[-1]).target_position
 		command_issued.emit(player_id, ordered, action, target)
+	return ordered
 
-func _deferred_spawn_unit(player_id: int, building_id: int, unit_type: String) -> void:
+func _unit_cost(unit_type: String) -> Dictionary:
+	return { "food": 50, "gold": 30 if unit_type == "soldier" else 0 }
+
+## Returns { ok, reason, building, queue_position } (queue_position is 1-based).
+func _deferred_spawn_unit(player_id: int, building_id: int, unit_type: String) -> Dictionary:
 	var bld = _find_entity_by_id(building_container.get_children(), building_id)
 	if bld and bld.owner_id == player_id and not bld.is_under_construction:
 		# Deduct resources & add to queue
-		var food_cost = 50
-		var gold_cost = 30 if unit_type == "soldier" else 0
+		var food_cost = _unit_cost(unit_type)["food"]
+		var gold_cost = _unit_cost(unit_type)["gold"]
 		
 		# Check limit
 		_recalculate_population()
@@ -869,7 +878,7 @@ func _deferred_spawn_unit(player_id: int, building_id: int, unit_type: String) -
 		if players[player_id]["pop"] + queued_count >= players[player_id]["cap"]:
 			_log_message("Economy: Player %d hit population cap. Training failed." % player_id)
 			order_failed.emit(player_id, "Population cap", bld.position)
-			return
+			return { "ok": false, "reason": "Population cap reached." }
 
 		if players[player_id]["food"] >= food_cost and players[player_id]["gold"] >= gold_cost:
 			players[player_id]["food"] -= food_cost
@@ -877,9 +886,13 @@ func _deferred_spawn_unit(player_id: int, building_id: int, unit_type: String) -
 			bld.spawn_queue.append(unit_type)
 			_log_message("Building: Player %d's TC/Barracks queued %s." % [player_id, unit_type.capitalize()])
 			unit_queued.emit(bld, unit_type)
+			return { "ok": true, "building": bld, "queue_position": bld.spawn_queue.size() }
 		else:
 			_log_message("System: Player %d insufficient resources to spawn %s." % [player_id, unit_type])
-			order_failed.emit(player_id, "Need food" if players[player_id]["food"] < food_cost else "Need gold", bld.position)
+			var reason = "Need food" if players[player_id]["food"] < food_cost else "Need gold"
+			order_failed.emit(player_id, reason, bld.position)
+			return { "ok": false, "reason": reason + "." }
+	return { "ok": false, "reason": "Building %d is not a finished building owned by player %d." % [building_id, player_id] }
 
 func _deferred_place_building(player_id: int, villager_id: int, building_type: String, pos: Vector2) -> void:
 	var builder = _find_entity_by_id(unit_container.get_children(), villager_id)
@@ -1203,7 +1216,7 @@ func _register_rts_mcp_tools() -> void:
 	# 2. Command Units
 	MCPServer.register_function(
 		"aoe_command_units",
-		"Commands a list of owned units to perform an action: move to X/Y coordinates, gather from a resource ID, or attack a target ID.",
+		"Commands a list of owned units to perform an action: move to X/Y coordinates, gather from a resource ID, or attack a target ID. Called as a task, it finishes when the units arrive or the target is destroyed, and reports each unit's outcome; cancelling the task halts them.",
 		{
 			"type": "object",
 			"properties": {
@@ -1219,14 +1232,15 @@ func _register_rts_mcp_tools() -> void:
 		{},
 		{
 			"title": "Command Units",
-			"annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+			"annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+			"taskSupport": "optional"
 		}
 	)
 	
 	# 3. Train Unit
 	MCPServer.register_function(
 		"aoe_spawn_unit",
-		"Queues the training of a unit (villager or soldier) inside a Town Center or Barracks.",
+		"Queues the training of a unit (villager or soldier) inside a Town Center or Barracks. Called as a task, it finishes when that unit appears and returns its unit_id; cancelling the task removes it from the queue and refunds the cost.",
 		{
 			"type": "object",
 			"properties": {
@@ -1240,7 +1254,8 @@ func _register_rts_mcp_tools() -> void:
 		{},
 		{
 			"title": "Train Unit",
-			"annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+			"annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+			"taskSupport": "optional"
 		}
 	)
 	
@@ -1346,13 +1361,74 @@ func _on_command_units(args: Dictionary) -> Dictionary:
 	var target_pos_arr = args.get("target_position", [400.0, 300.0])
 	var target_pos = Vector2(target_pos_arr[0], target_pos_arr[1])
 	
-	# Execute deferred to comply with the thread safety rule
-	call_deferred("_deferred_command_units", player_id, unit_ids, action, target_pos, target_id)
+	var task_id = MCPServer.get_task_id(args)
+	if task_id == "":
+		# Execute deferred to comply with the thread safety rule
+		call_deferred("_deferred_command_units", player_id, unit_ids, action, target_pos, target_id)
+		return {
+			"isError": false,
+			"content": [{"type": "text", "text": "Command queued: Player %d's units %s set to %s." % [player_id, str(unit_ids), action]}]
+		}
 	
-	return {
-		"isError": false,
-		"content": [{"type": "text", "text": "Command queued: Player %d's units %s set to %s." % [player_id, str(unit_ids), action]}]
-	}
+	# Task: give the order on the next frame (Execution Rule), then follow it through.
+	await get_tree().process_frame
+	var ordered = _deferred_command_units(player_id, unit_ids, action, target_pos, target_id)
+	if ordered.is_empty():
+		return _task_error("No unit accepted the order. Check unit IDs, ownership and the target.")
+	if action == "gather":
+		# Gathering is a standing order with no natural end.
+		return _task_ok({ "action": action, "units": ordered, "note": "Gathering continues until the resource runs out." })
+	return await _follow_order(task_id, ordered, action, target_pos, target_id)
+
+## Waits until every ordered unit is done with a move/attack order.
+## Outcomes: arrived, target_destroyed, redirected (got another order), lost (died).
+## If the task stops being active (cancelled, expired), units still on the order halt.
+func _follow_order(task_id: String, ordered: Array, action: String, target_pos: Vector2, target_id: int) -> Dictionary:
+	var state_name = "moving" if action == "move" else "attacking"
+	var outcomes = {}
+	while outcomes.size() < ordered.size():
+		var units = unit_container.get_children()
+		if not MCPServer.is_task_active(task_id):
+			for uid in ordered:
+				var unit = _find_entity_by_id(units, uid)
+				if not outcomes.has(uid) and unit and unit.state == state_name and _on_this_order(unit, action, target_pos, target_id):
+					unit.state = "idle"
+			_log_message("AI Task: order %s stopped." % action)
+			return _task_error("Order stopped before all units finished.")
+		for uid in ordered:
+			if outcomes.has(uid):
+				continue
+			var unit = _find_entity_by_id(units, uid)
+			if unit == null or unit.is_queued_for_deletion():
+				outcomes[uid] = "lost"
+			elif not _on_this_order(unit, action, target_pos, target_id):
+				outcomes[uid] = "redirected"
+			elif unit.state != state_name:
+				outcomes[uid] = "arrived" if action == "move" else "target_destroyed"
+		MCPServer.set_task_status_message(task_id, "%d/%d units done" % [outcomes.size(), ordered.size()])
+		if outcomes.size() < ordered.size():
+			await get_tree().physics_frame
+	
+	var report = []
+	var units = unit_container.get_children()
+	for uid in ordered:
+		var entry = { "unit_id": uid, "outcome": outcomes[uid] }
+		var unit = _find_entity_by_id(units, uid)
+		if unit:
+			entry["position"] = [roundf(unit.position.x), roundf(unit.position.y)]
+		report.append(entry)
+	return _task_ok({ "action": action, "units": report })
+
+func _on_this_order(unit: AoEUnit, action: String, target_pos: Vector2, target_id: int) -> bool:
+	if action == "move":
+		return unit.target_position == target_pos and unit.target_entity_id == -1
+	return unit.target_entity_id == target_id
+
+func _task_ok(data: Dictionary) -> Dictionary:
+	return { "isError": false, "content": [{ "type": "text", "text": JSON.stringify(data) }] }
+
+func _task_error(text: String) -> Dictionary:
+	return { "isError": true, "content": [{ "type": "text", "text": text }] }
 
 func _on_spawn_unit(args: Dictionary) -> Dictionary:
 	var player_id = int(args.get("player_id", 0))
@@ -1362,13 +1438,71 @@ func _on_spawn_unit(args: Dictionary) -> Dictionary:
 	var building_id = int(args.get("building_id", -1))
 	var unit_type = str(args.get("unit_type", ""))
 	
-	# Execute deferred to comply with the thread safety rule
-	call_deferred("_deferred_spawn_unit", player_id, building_id, unit_type)
+	var task_id = MCPServer.get_task_id(args)
+	if task_id == "":
+		# Execute deferred to comply with the thread safety rule
+		call_deferred("_deferred_spawn_unit", player_id, building_id, unit_type)
+		return {
+			"isError": false,
+			"content": [{"type": "text", "text": "Spawn command queued: Player %d training %s in building %d." % [player_id, unit_type, building_id]}]
+		}
 	
-	return {
-		"isError": false,
-		"content": [{"type": "text", "text": "Spawn command queued: Player %d training %s in building %d." % [player_id, unit_type, building_id]}]
-	}
+	# Task: queue on the next frame (Execution Rule), then wait for this unit.
+	await get_tree().process_frame
+	var queued = _deferred_spawn_unit(player_id, building_id, unit_type)
+	if not queued["ok"]:
+		return _task_error(queued["reason"])
+	return await _follow_training(task_id, queued["building"], unit_type, queued["queue_position"])
+
+## Waits for the unit queued at `queue_position` (1-based) to finish training.
+## Cancelling the task removes it from the queue and refunds its cost.
+func _follow_training(task_id: String, bld: AoEBuilding, unit_type: String, queue_position: int) -> Dictionary:
+	# Lambdas capture locals by value, so shared state lives in a Dictionary.
+	var progress = { "ahead": queue_position - 1, "done": false, "unit": null }
+	var on_finished = func(building: AoEBuilding, _type: String, unit: AoEUnit) -> void:
+		if building != bld or progress["done"]:
+			return
+		if progress["ahead"] > 0:
+			progress["ahead"] -= 1
+		else:
+			progress["done"] = true
+			progress["unit"] = unit
+	training_finished.connect(on_finished)
+	
+	var result: Dictionary
+	while true:
+		if not is_instance_valid(bld) or bld.is_queued_for_deletion():
+			result = _task_error("The building was destroyed before the %s finished training." % unit_type)
+			break
+		if progress["done"]:
+			var unit = progress["unit"]
+			if unit == null:
+				result = _task_error("Population cap reached; the %s could not be trained." % unit_type)
+			else:
+				result = _task_ok({ "unit_id": unit.unit_id, "unit_type": unit_type,
+					"position": [roundf(unit.position.x), roundf(unit.position.y)] })
+			break
+		if not MCPServer.is_task_active(task_id):
+			_cancel_training(bld, unit_type, progress["ahead"])
+			result = _task_error("Training cancelled; resources refunded.")
+			break
+		MCPServer.set_task_status_message(task_id, "training (%d ahead in queue)" % progress["ahead"])
+		await get_tree().physics_frame
+	
+	training_finished.disconnect(on_finished)
+	return result
+
+## Removes a queued unit and gives its cost back.
+func _cancel_training(bld: AoEBuilding, unit_type: String, index: int) -> void:
+	if index >= bld.spawn_queue.size() or bld.spawn_queue[index] != unit_type:
+		return
+	bld.spawn_queue.remove_at(index)
+	if index == 0:
+		bld.spawn_progress = 0.0
+	var cost = _unit_cost(unit_type)
+	players[bld.owner_id]["food"] += cost["food"]
+	players[bld.owner_id]["gold"] += cost["gold"]
+	_log_message("AI Task: Player %d cancelled a queued %s (refunded)." % [bld.owner_id, unit_type])
 
 func _on_place_building(args: Dictionary) -> Dictionary:
 	var player_id = int(args.get("player_id", 0))
