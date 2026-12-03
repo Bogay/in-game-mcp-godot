@@ -108,6 +108,18 @@ The server utilizes a decoupled architecture routing requests to specialized reg
   * Check `MCPServer.is_task_active(task_id)` every iteration. When it turns false, undo or stop the game-side work (halt units, refund queues) and return.
   * Re-check that game objects still exist (`is_instance_valid`) after every `await`.
   * Disconnect any signal you connected for the task before returning.
+  * To wait for the user inside a task, `await MCPServer.request_input(args, requests)`. Do not call `send_client_request` from tools.
+  * Tool errors stay tool errors (`isError`). Use `MCPServer.protocol_error(code, ...)` only for protocol failures; in the 2026-07-28 tasks extension that ends the task as `failed`.
+
+### H. Two Protocol Eras on One Endpoint
+* **Constraint:** The server speaks the stateless 2026-07-28 protocol and the session-based 2025-11-25 (and older) protocols at the same time. Stateless requests have no session, no server->client requests and no broadcast stream.
+* **Standard:**
+  * Keep the legacy wire output unchanged. Both conformance runs in `./run_conformance_tests.sh` (stable for legacy, `conformance-next` with `--requirements 2026-07-28`) must pass, plus `tests/modern_features_test.mjs`.
+  * Tools ask the client for input with `return MCPServer.input_required(requests, state)` and read answers with `get_input_response(args, key)` / `get_request_state(args)`. Only ask for what `client_supports(args, ...)` allows. The server bridges this to server->client requests for legacy clients.
+  * Pass the tool's `args` to `send_log_message(level, data, logger, args)`. Use `send_progress(args._meta.progressToken, ...)`. Long synchronous tools check `MCPServer.is_request_active(args)` (a closed response stream cancels a 2026-07-28 call).
+  * Never treat `args._meta.session_id` as always set: it is `""` for 2026-07-28 calls.
+  * `x-mcp-header` only on string, integer or boolean properties directly under `properties`; the registry refuses other tools.
+  * Use the named codes `HEADER_MISMATCH`, `MISSING_REQUIRED_CLIENT_CAPABILITY` and `UNSUPPORTED_PROTOCOL_VERSION` (`MCPErrorCode`) for 2026-07-28 errors.
 
 ---
 
@@ -120,6 +132,7 @@ res://
 ├── run_conformance_tests.sh         # Headless conformance test runner bash script
 ├── tests/
 │   ├── spec_features_test.mjs       # SDK-client checks for newer spec features (run by the script above)
+│   ├── modern_features_test.mjs     # 2026-07-28 checks and the bridges between protocol eras
 │   └── aoe_tasks_test.mjs           # Task checks against the running AoE demo (port 9091)
 ├── bin/                             # Optional repo-local Godot binary (git-ignored, tried first by the test runner)
 └── addons/
@@ -134,10 +147,11 @@ res://
         │   ├── mcp_base_transport.gd      # Abstract base class for server transport
         │   ├── mcp_websocket_transport.gd # WebSocket server transport
         │   ├── mcp_sse_transport.gd       # SSE / HTTP server transport
-        │   ├── mcp_protocol_handler.gd    # Handshake, request parser, and session mapper
+        │   ├── mcp_protocol_handler.gd    # Both protocol eras: handshake, stateless requests, MRTR, tasks
+        │   ├── mcp_request_context.gd     # One Streamable HTTP request: headers, response stream, status
         │   ├── mcp_tool.gd                # Base class interface for static script tools
         │   ├── mcp_tool_registry.gd       # Handles static/dynamic tool registry
-        │   ├── mcp_task_store.gd          # In-memory MCP task store (2025-11-25 tasks)
+        │   ├── mcp_task_store.gd          # In-memory MCP task store (2025-11-25 tasks and the tasks extension)
         │   ├── mcp_error_codes.gd         # MCPErrorCode: named JSON-RPC error codes
         │   ├── mcp_resource.gd            # Base class interface for static script resources
         │   ├── mcp_resource_registry.gd   # Handles static/dynamic resource registry
@@ -267,4 +281,18 @@ func register_resource_template(uri_template: String, name: String, mime_type: S
 
 # Tell subscribers a resource changed (rate-limited, safe to call every frame)
 func notify_resource_updated(uri: String) -> void
+
+# Ask the client for input (both eras); the tool runs again with the answers
+func input_required(input_requests: Dictionary, state: Dictionary = {}) -> Dictionary
+func get_input_response(args: Dictionary, key: String) -> Variant
+func get_request_state(args: Dictionary) -> Dictionary
+func client_supports(args: Dictionary, capability: String) -> bool
+# Inside tasks: wait for answers without returning
+func request_input(args: Dictionary, input_requests: Dictionary) -> Dictionary  # await it
+
+# Per-call logs and progress, cancellation
+func send_log_message(level: String, data: Variant, logger: String = "", args: Dictionary = {}) -> void
+func send_progress(progress_token: Variant, progress: float, total: float, message: String = "") -> void
+func is_request_active(args: Dictionary) -> bool
+func protocol_error(code: int, message: String, data: Variant = null) -> Dictionary
 ```

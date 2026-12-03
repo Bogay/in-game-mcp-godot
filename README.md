@@ -8,7 +8,7 @@ This project is inspired by [InGameMCP](https://github.com/yayapipi/InGameMCP), 
 
 ## ✨ Features
 
-- **Current MCP Spec:** Negotiates protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` per session. Supports tool titles, behaviour annotations, structured output (`outputSchema` / `structuredContent`) and experimental **tasks** for tool calls that finish on game events. Also server instructions, resource templates with completions, real resource subscriptions, per-session log levels and icons.
+- **Current MCP Spec, both eras:** Speaks the stateless **`2026-07-28`** protocol (`server/discover`, per-request `_meta`, `subscriptions/listen`, input requests through `InputRequiredResult`, the **tasks extension**, caching hints, `Mcp-*` header checks) and the session-based `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` protocols on the same endpoint. Supports tool titles, behaviour annotations, structured output (`outputSchema` / `structuredContent`) and **tasks** for tool calls that finish on game events. Also server instructions, resource templates with completions, resource subscriptions, log levels and icons.
 - **Dual Transport Layers:** Supports standard Server-Sent Events (**SSE** over HTTP) and raw **WebSockets** (configurable in Inspector or via `--mcp-transport`).
 - **Dynamic Tool Registry (`notifications/tools/list_changed`):** Fully supports runtime changes to capabilities. Instantly alerts external clients of tool additions or removals to trigger real-time rediscovery.
 - **MCP Resources System:** Expose live game variables, configuration sheets, or telemetry via [mcp_resource.gd](file:///home/bogay/workspace/in-game-mcp-godot/addons/mcp_server/core/mcp_resource.gd). Automatically triggers `notifications/resources/list_changed` notifications.
@@ -29,6 +29,7 @@ res://
 ├── run_conformance_tests.sh         # Headless script for conformance testing
 ├── tests/
 │   ├── spec_features_test.mjs       # Checks newer spec features (run by the script above)
+│   ├── modern_features_test.mjs     # Checks 2026-07-28 features and the bridges between eras
 │   └── aoe_tasks_test.mjs           # Checks task-capable AoE tools in the real game
 ├── bin/                             # Optional repo-local Godot binary (git-ignored)
 └── addons/mcp_server/
@@ -42,10 +43,11 @@ res://
     │   ├── mcp_base_transport.gd    # Abstract transport base
     │   ├── mcp_websocket_transport.gd # WebSocket transport implementation
     │   ├── mcp_sse_transport.gd     # HTTP Server-Sent Events (SSE) transport implementation
-    │   ├── mcp_protocol_handler.gd  # JSON-RPC request and handshake controller
+    │   ├── mcp_protocol_handler.gd  # JSON-RPC requests of both protocol eras, handshake, MRTR
+    │   ├── mcp_request_context.gd   # One Streamable HTTP request: headers, response stream, status
     │   ├── mcp_tool.gd              # Base class interface for static script tools
     │   ├── mcp_tool_registry.gd     # Dynamic and static tool manager
-    │   ├── mcp_task_store.gd        # In-memory store for MCP tasks (2025-11-25)
+    │   ├── mcp_task_store.gd        # In-memory store for MCP tasks (2025-11-25 and the tasks extension)
     │   ├── mcp_error_codes.gd       # MCPErrorCode: named JSON-RPC error codes
     │   ├── mcp_resource.gd          # Base class interface for static script resources
     │   ├── mcp_resource_registry.gd # Dynamic and static resource manager
@@ -275,15 +277,20 @@ You can also return `{ "structuredContent": {...}, "content": [...] }` yourself.
 
 #### Tasks (long-running calls)
 
-Some game actions take game time: units walking, a unit training. With **tasks** (spec `2025-11-25`, experimental), the client gets a task ID right away, polls `tasks/get`, and reads the outcome with `tasks/result` once the game says it is done. Older clients keep calling the tool normally.
+Some game actions take game time: units walking, a unit training. With **tasks**, the client gets a task ID right away and polls `tasks/get` until the game says it is done. Two flavours share one implementation:
+
+- `2025-11-25` sessions ask for a task with a `task` parameter and read the outcome with `tasks/result`.
+- `2026-07-28` clients that declare the `io.modelcontextprotocol/tasks` extension get a task whenever the tool supports one (the server decides); `tasks/get` inlines the result when it is done.
+
+Clients without tasks keep calling the tool normally.
 
 Opt in with `taskSupport`:
 
 | Value | Meaning |
 | :--- | :--- |
-| `forbidden` (default) | Never a task. A task request gets `-32601`. |
+| `forbidden` (default) | Never a task. A `2025-11-25` task request gets `-32601`. |
 | `optional` | Clients may call it either way. |
-| `required` | Only as a task. A normal call gets `-32601`. |
+| `required` | Only as a task. A normal call gets `-32601` (`2025-11-25`) or `-32021` naming the missing extension (`2026-07-28`). |
 
 The same `execute()` serves both modes. Use `MCPServer.get_task_id(args)` to tell them apart, `await` game events in task mode, and stop the game-side work when `MCPServer.is_task_active(task_id)` turns false (cancelled, expired, or the session ended):
 
@@ -313,11 +320,12 @@ MCPServer.register_function(
 
 How tasks behave:
 
-- Tasks live in memory and belong to the session that created them. Other sessions get "Task not found".
+- Tasks live in memory. `2025-11-25` tasks belong to the session that created them; other sessions get "Task not found". `2026-07-28` has no sessions, so the unguessable task ID is the key.
 - `ttl` is clamped to 10 s – 1 h (default 5 min). A task that is still running when its ttl ends fails, and the tool sees `is_task_active()` turn false.
 - If the tool is unregistered or replaced while a task runs (for example on a scene change), the task fails.
-- A result with `isError: true` ends the task as `failed`. The server also sends `notifications/tasks/status` on every change.
-- `input_required` (asking the user mid-task) is not supported yet.
+- A result with `isError: true` ends a `2025-11-25` task as `failed`. The tasks extension keeps `failed` for protocol errors (`MCPServer.protocol_error()`), so there the task is `completed` with `isError: true`.
+- Status changes are sent as `notifications/tasks/status` (`2025-11-25` sessions) or `notifications/tasks` (to `subscriptions/listen` streams that list the task ID in `taskIds`).
+- A task can wait for the user: see [Asking the client](#asking-the-client-input-required).
 
 ### 3. Command Groups with Prefixes
 Group multiple tools under a common prefix namespace (e.g. `admin_restart_game`, `admin_spawn_boss`). Tool names must match `^[a-zA-Z0-9_-]{1,64}$`, so use `_` or `-` as the separator:
@@ -418,22 +426,61 @@ func _on_deck_changed() -> void:
     MCPServer.notify_resource_updated("cards://deck")
 ```
 
-### 6. Server Instructions, Logging and Client Requests
+### 6. Server Instructions, Logging and Progress
 
 ```gdscript
-# Shown to the model at initialize: say which tool to call first, what ids mean...
+# Shown to the model at initialize / server/discover: say which tool to call first, what ids mean...
 MCPServer.instructions = "Call get_state first. Player 0 is the human."
 
-# Goes only to clients whose logging/setLevel allows "warning"
-MCPServer.send_log_message("warning", "Low on gold", "economy")
+# Inside a tool, pass its args: the log belongs to this call. 2025-11-25 clients get it if
+# their logging/setLevel allows "warning"; 2026-07-28 clients get it on the call's response
+# stream if the request asked for logs (_meta logLevel).
+MCPServer.send_log_message("warning", "Low on gold", "economy", args)
+# Without args it goes to every 2025-11-25 session whose level allows it.
+MCPServer.send_log_message("info", "Wave 3 started", "game")
 
-# Ask the client (elicitation, sampling). Times out after 30 s instead of waiting forever.
-var response = await MCPServer.send_client_request(session_id, "elicitation/create", params, 30.0)
-if response.has("error") and response.error.code == MCPErrorCode.REQUEST_TIMEOUT:
-    pass  # the client never answered; it was sent notifications/cancelled
+# Progress for the request that sent args._meta.progressToken
+MCPServer.send_progress(args._meta.progressToken, 50, 100, "Half way")
+
+# Long calls stop when the caller gives up (task cancelled, or a 2026-07-28
+# client closed the response stream)
+if not MCPServer.is_request_active(args):
+    return { "isError": true, "content": [{ "type": "text", "text": "Stopped." }] }
 ```
 
-Only the session that was asked can answer a server request; replies from other sessions are ignored.
+#### Asking the client (input required)
+
+A tool that needs the user (or the client's model) returns `MCPServer.input_required()`. It is called again with the answers. This works for every client: `2026-07-28` clients get an `InputRequiredResult` and retry the call; older clients get `elicitation/create`, `sampling/createMessage` or `roots/list` requests from the server, and the tool runs again with their replies.
+
+```gdscript
+func execute(args: Dictionary) -> Dictionary:
+    var answer = MCPServer.get_input_response(args, "choice")   # null on the first call
+    if answer == null:
+        if not MCPServer.client_supports(args, "elicitation"):
+            return { "isError": true, "content": [{ "type": "text", "text": "Needs a client with elicitation." }] }
+        return MCPServer.input_required({
+            "choice": { "method": "elicitation/create", "params": {
+                "message": "Which path?",
+                "requestedSchema": { "type": "object", "properties": { "path": { "type": "string", "enum": ["left", "right"] } }, "required": ["path"] }
+            } }
+        }, { "scene": current_scene_id })                     # optional state, signed by the server
+    if answer.get("action") != "accept":                    # "decline" or "cancel"
+        return { "content": [{ "type": "text", "text": "The player did not choose." }] }
+    var state = MCPServer.get_request_state(args)             # { "scene": ... } from the previous round
+    var path = answer.content.path
+    ...
+```
+
+- Only ask for capabilities the client declared (`client_supports(args, "elicitation" | "sampling" | "roots")`). Otherwise `2026-07-28` clients get `-32021`, and older clients get a tool error.
+- The state comes back exactly as you gave it (after a JSON round trip, so numbers are floats). It is HMAC-signed, expires after 10 minutes and only works for the same tool; a changed state gets `-32602`.
+- Inside a **task**, `await MCPServer.request_input(args, requests)` waits as long as needed and returns `{ key: answer }`. The task shows `input_required` meanwhile; `2026-07-28` clients answer with `tasks/update`. A task tool that returns `input_required()` before its first `await` sends the question to the client right away, and becomes a task only on the next round.
+- `MCPServer.protocol_error(code, message, data)` fails the call with a JSON-RPC error instead of a tool error (for example `MCPServer.ErrorCode.MISSING_REQUIRED_CLIENT_CAPABILITY`).
+
+`send_client_request(session_id, method, params, timeout)` still sends a raw request to a `2025-11-25` session, with a timeout. Only the session that was asked can answer. `2026-07-28` requests have no session, so it fails at once there; prefer `input_required()`.
+
+#### Header parameters (`x-mcp-header`)
+
+On `2026-07-28` Streamable HTTP, a tool parameter can be mirrored into an `Mcp-Param-{Name}` header so proxies can route on it. Add `"x-mcp-header": "Region"` to a string, integer or boolean property that sits directly under `properties`. The server checks that the header matches the argument. Tools with an invalid annotation (bad name, wrong type, duplicate, inside `items` or `anyOf`) are refused at registration with an error, because clients would silently hide them.
 
 ### Error codes
 
@@ -446,7 +493,10 @@ Use the names in [`MCPErrorCode`](addons/mcp_server/core/mcp_error_codes.gd) (al
 | `METHOD_NOT_FOUND` | -32601 | Unknown method, or a task request a tool does not allow. |
 | `INVALID_PARAMS` | -32602 | Bad parameters, unknown tool or task, invalid cursor. |
 | `INTERNAL_ERROR` | -32603 | Unexpected server failure. |
-| `RESOURCE_NOT_FOUND` | -32002 | Unknown resource URI (read or subscribe). |
+| `RESOURCE_NOT_FOUND` | -32002 | Unknown resource URI (read or subscribe) on `2025-11-25` and older. `2026-07-28` uses `INVALID_PARAMS` with `data.uri`. |
+| `HEADER_MISMATCH` | -32020 | `2026-07-28`: `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` or `Mcp-Param-*` header missing or different from the body (HTTP 400). |
+| `MISSING_REQUIRED_CLIENT_CAPABILITY` | -32021 | `2026-07-28`: the call needs a capability or extension the client did not declare; `data.requiredCapabilities` names it (HTTP 400). |
+| `UNSUPPORTED_PROTOCOL_VERSION` | -32022 | `2026-07-28`: unknown protocol version; `data.supported` lists ours (HTTP 400). |
 | `SERVER_NOT_INITIALIZED` | -32000 | Request before the initialize handshake. |
 | `CONNECTION_CLOSED` | -32000 | A server request ended because the session closed. |
 | `REQUEST_TIMEOUT` | -32001 | A server request got no answer in time. |
@@ -455,22 +505,30 @@ Use the names in [`MCPErrorCode`](addons/mcp_server/core/mcp_error_codes.gd) (al
 
 ## 📡 Protocol Specification Support
 
-The server negotiates the protocol version during `initialize`. It answers with the client's version if it supports it, otherwise with the latest one (`2025-11-25`):
+The server is **dual-era**: it serves both protocol generations on the same endpoint and picks per request.
+
+- **Stateless (`2026-07-28`):** a request whose `params._meta` carries `io.modelcontextprotocol/protocolVersion` (or whose `MCP-Protocol-Version` header names a non-legacy version) is served without a session. `server/discover` lists `supportedVersions: ["2026-07-28"]`. Every request must carry the version and `io.modelcontextprotocol/clientCapabilities` in `_meta` (else `-32602`, HTTP 400), and on HTTP the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers (else `-32020`). Results carry `resultType`, `serverInfo` in `_meta`, and `ttlMs`/`cacheScope` on lists and reads. Removed methods (`initialize`, `ping`, `logging/setLevel`, `resources/subscribe`, `tasks/result`, `tasks/list`) get `-32601` with HTTP 404.
+- **Session-based (`2025-11-25` and older):** `initialize` negotiates the version. The server answers with the client's version if it supports it, otherwise with `2025-11-25`:
 
 | Version | Notes |
 | :--- | :--- |
 | `2025-11-25`, `2025-06-18` | JSON-RPC batches are rejected (removed from the spec). |
 | `2025-03-26`, `2024-11-05` | JSON-RPC batches are accepted. |
 
-The HTTP transport (`/sse`) speaks both Streamable HTTP and the legacy HTTP+SSE transport:
+The HTTP transport (`/sse`) speaks Streamable HTTP for both eras and the old HTTP+SSE transport:
 
-- **Streamable HTTP:** `POST /sse` (the first `initialize` gets an `Mcp-Session-Id`), `GET /sse` with the session header for a server-to-client stream, and `DELETE /sse` to end the session. Unknown or ended sessions get `404`, which tells clients to initialize again (for example after the game restarts). An unsupported `MCP-Protocol-Version` header gets `400`.
+- **Streamable HTTP, `2026-07-28`:** every message is a `POST /sse`. The response is JSON, or an SSE stream when the server sends progress or logs first. Closing that stream cancels the request. `subscriptions/listen` keeps its stream open (with keep-alive comments) for the notifications the client asked for.
+- **Streamable HTTP, sessions:** `POST /sse` (the first `initialize` gets an `Mcp-Session-Id`), `GET /sse` with the session header for a server-to-client stream, and `DELETE /sse` to end the session. Unknown or ended sessions get `404`, which tells clients to initialize again (for example after the game restarts). An unsupported `MCP-Protocol-Version` header gets `400`.
 - **Legacy HTTP+SSE:** `GET /sse` without a session header returns an `endpoint` event, and messages go to `POST /message?sessionId=...`.
+- **WebSocket** (and WebMCP in web exports) use the session-based protocol; stateless requests work there too, except `subscriptions/listen`.
 
 The server supports standard JSON-RPC 2.0 frames:
 
 | Method / Notification | Type | Purpose |
 | :--- | :--- | :--- |
+| `server/discover` | Request | `2026-07-28`: supported versions, capabilities, instructions. |
+| `subscriptions/listen` | Request | `2026-07-28`: opens a notification stream (`toolsListChanged`, `resourcesListChanged`, `resourceSubscriptions`, `taskIds`). |
+| `notifications/subscriptions/acknowledged` | Notification | First message on a listen stream: the filter the server honors. |
 | `initialize` | Request | Setup handshake, exchange capabilities and protocol versions. |
 | `notifications/initialized` | Notification | Inform server that connection is established. |
 | `ping` | Request | Keep-alive check. |
@@ -490,11 +548,13 @@ The server supports standard JSON-RPC 2.0 frames:
 | `prompts/get` | Request | Fetches a specific mock prompt (in conformance mode). |
 | `notifications/message` | Notification | Server-bound logging streams to clients. |
 | `notifications/progress` | Notification | Server-bound process execution updates. |
-| `tasks/get` | Request | Status of a task (2025-11-25). |
-| `tasks/result` | Request | Waits for a task to finish and returns its tool result. |
-| `tasks/list` | Request | The session's tasks, paginated. |
+| `tasks/get` | Request | Status of a task. With the `2026-07-28` extension it also inlines the result, the error or the pending input requests. |
+| `tasks/update` | Request | `2026-07-28` extension: answers a task's input requests. |
+| `tasks/result` | Request | `2025-11-25`: waits for a task to finish and returns its tool result. |
+| `tasks/list` | Request | `2025-11-25`: the session's tasks, paginated. |
 | `tasks/cancel` | Request | Cancels a running task. |
-| `notifications/tasks/status` | Notification | Sent from server when a task's status or message changes. |
+| `notifications/tasks/status` | Notification | `2025-11-25`: sent when a task's status or message changes. |
+| `notifications/tasks` | Notification | `2026-07-28` extension: the same, on listen streams that asked for the task. |
 
 ---
 
@@ -506,7 +566,7 @@ Ensure that all tools adhere strictly to the JSON Schema specification using the
 ./run_conformance_tests.sh
 ```
 
-The script will launch Godot in headless mode, trigger `conformance_mode` to load mockup entities, and execute the official `@modelcontextprotocol/conformance` test suite. It then runs [`tests/spec_features_test.mjs`](tests/spec_features_test.mjs), which checks version negotiation, tool annotations, structured output, batching, the HTTP session lifecycle and tasks with the official SDK client. Finally it starts the AoE demo on port 9091 and runs [`tests/aoe_tasks_test.mjs`](tests/aoe_tasks_test.mjs) against the real game simulation.
+The script will launch Godot in headless mode, trigger `conformance_mode` to load mockup entities, and execute the official `@modelcontextprotocol/conformance` test suite. It runs it twice: the stable release for the session-based protocols, and the pre-release (installed as `conformance-next`) with `--requirements 2026-07-28`, which also covers input requests and the tasks extension. [`tests/modern_features_test.mjs`](tests/modern_features_test.mjs) adds checks for listen streams, logs and progress on response streams, cancellation, signed state and the bridge that lets older clients answer input requests. It then runs [`tests/spec_features_test.mjs`](tests/spec_features_test.mjs), which checks version negotiation, tool annotations, structured output, batching, the HTTP session lifecycle and tasks with the official SDK client. Finally it starts the AoE demo on port 9091 and runs [`tests/aoe_tasks_test.mjs`](tests/aoe_tasks_test.mjs) against the real game simulation.
 
 The script looks for Godot in this order:
 
