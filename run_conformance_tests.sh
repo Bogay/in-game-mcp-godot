@@ -111,6 +111,10 @@ VN_EXIT_CODE=$?
 echo "Running MCP App and auth checks..."
 node tests/mcp_app_test.mjs http://127.0.0.1:9093/sse "$APP_TOKEN"
 APP_EXIT_CODE=$?
+if grep -q "$APP_TOKEN" godot_app_test_run.log; then
+    echo "  ✗ the bearer token appears in godot_app_test_run.log"
+    APP_EXIT_CODE=1
+fi
 
 # WebMCP bridge: the JS glue against a mock modelContext, and the GDScript helpers
 echo "Running WebMCP bridge checks..."

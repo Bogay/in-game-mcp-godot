@@ -182,7 +182,7 @@ Server settings are evaluated in the following order of precedence (highest to l
    - `MCP_ALLOWED_HOSTS`
    - `MCP_AUTO_START`
    - `MCP_CONFORMANCE_MODE`
-   - `MCP_AUTH_TOKEN` (preferred for the token: it stays out of the project files)
+   - `MCP_AUTH_TOKEN` (preferred for the token: it stays out of the project files, and unlike `--mcp-auth-token=` it does not show up in the process list, e.g. `ps aux`)
 3. **Project Settings:** Options configured via the Godot Project Settings inspector under `mcp_server/*`.
 4. **Script Defaults:** Managed internally by [mcp_server.gd](file:///home/bogay/workspace/in-game-mcp-godot/addons/mcp_server/mcp_server.gd).
 
@@ -773,5 +773,10 @@ touch bin/._sc_ bin/.gdignore   # self-contained editor data; keep Godot from im
 ## 🔒 Security & Rules of Play
 
 1. **Local Bind:** By default, the socket binds to `127.0.0.1` and only accepts `localhost` Host/Origin headers (DNS-rebinding protection). Do not expose this server to the open WAN network.
-2. **Bearer token:** Set `MCP_AUTH_TOKEN` (or `auth_token`) and every HTTP request must send `Authorization: Bearer <token>`; others get `401`. Always set one when `bind_address` is not a loopback address (the server warns otherwise). The MCP App demo only listens on `0.0.0.0` when a token is set. The WebSocket transport cannot check tokens and refuses to start with one. Clients pass the header in their config, for example `"headers": { "Authorization": "Bearer ${MCP_AUTH_TOKEN}" }`.
+2. **Bearer token:** Set `MCP_AUTH_TOKEN` (or `auth_token`) and every HTTP request must send `Authorization: Bearer <token>`; others get `401`. Always set one when `bind_address` is not a loopback address (the server warns otherwise). The MCP App demo only listens on `0.0.0.0` when a token is set. The WebSocket transport cannot check tokens and refuses to start with one. Clients pass the header in their config:
+   - Claude Code (`.mcp.json`): `"headers": { "Authorization": "Bearer ${MCP_AUTH_TOKEN}" }` (read from the environment), or `claude mcp add --transport http godot-mcp <url> --header "Authorization: Bearer $MCP_AUTH_TOKEN"`.
+   - VS Code (`.vscode/mcp.json`): `"headers": { "Authorization": "Bearer ${input:godot-mcp-token}" }` with a matching `"inputs": [{ "id": "godot-mcp-token", "type": "promptString", "password": true }]`.
+   The configs in this repository leave the header out, because the local default runs without a token.
+
+   This is a static token, not OAuth. The MCP spec makes authorization optional; its full form (OAuth 2.1 with RFC 9728 protected-resource metadata and audience-bound tokens) is not supported and not planned: Godot's `Crypto` cannot verify ECDSA-signed JWTs, and a game addon does not need an authorization server. The server sends no `resource_metadata`, so OAuth-aware clients do not start an OAuth flow.
 3. **Physics/Raw Thread Safety:** Any operations altering scene nodes, modifying instance hierarchies, or loading new packages must call `.call_deferred()` or run on `await get_tree().process_frame` to respect frame stability constraints.

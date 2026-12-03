@@ -98,6 +98,14 @@ claude mcp add --transport http godot-mcp http://127.0.0.1:9090/sse
 }
 ```
 
+**遠端連線（選讀）：** 伺服器跑在另一台機器或 VM 時，請用環境變數 `MCP_AUTH_TOKEN` 設定密碼再啟動遊戲（不要用 `--mcp-auth-token=`，它會出現在 `ps` 的行程列表中），客戶端則要送出 `Authorization: Bearer <密碼>` 標頭：
+
+```bash
+claude mcp add --transport http godot-mcp http://<主機>:9090/sse --header "Authorization: Bearer $MCP_AUTH_TOKEN"
+```
+
+VS Code 則在 `.vscode/mcp.json` 的伺服器設定加上 `"headers": { "Authorization": "Bearer ${input:godot-mcp-token}" }`，並在 `"inputs"` 宣告 `{ "id": "godot-mcp-token", "type": "promptString", "password": true }`。本機上課不需要這一步。
+
 **Antigravity 與其他客戶端：** 請看 `workshop/clients/`（之後補上），或選擇「HTTP / Streamable HTTP」類型並填入上面的網址。
 
 ✅ **檢查點：** 客戶端的 MCP 清單顯示 `get_player_status` 與 `teleport_player`。

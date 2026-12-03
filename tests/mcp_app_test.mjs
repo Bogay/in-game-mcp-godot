@@ -35,8 +35,22 @@ console.log("Bearer token");
     check("no token is 401 with WWW-Authenticate", none.status === 401 && /Bearer/.test(none.headers.get("www-authenticate") ?? ""));
     check("a wrong token is 401", (await initialize({ Authorization: "Bearer nope" })).status === 401);
     check("the right token is accepted", (await initialize({ Authorization: `Bearer ${TOKEN}` })).status === 200);
+    check("a Basic scheme is 401", (await initialize({ Authorization: `Basic ${Buffer.from(`user:${TOKEN}`).toString("base64")}` })).status === 401);
+    check("the scheme name is case-insensitive", (await initialize({ Authorization: `bearer ${TOKEN}` })).status === 200);
     const preflight = await fetch(URL_, { method: "OPTIONS" });
     check("CORS preflight needs no token", preflight.status === 204);
+
+    // 2026-07-28 requests have no session, so every single one is checked.
+    const discover = (headers) => fetch(URL_, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "server/discover", ...headers },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover",
+            params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } } }),
+    });
+    check("a 2026-07-28 request without a token is 401", (await discover({})).status === 401);
+    const ok = await discover({ Authorization: `Bearer ${TOKEN}` });
+    check("a 2026-07-28 request with the token is answered", ok.status === 200 && (await ok.json())?.result?.supportedVersions?.includes("2026-07-28"));
 }
 
 console.log("MCP App demo");
