@@ -97,6 +97,16 @@ The server utilizes a decoupled architecture routing requests to specialized reg
 ### F. Example Visuals
 * **Standard:** Before changing how a demo looks or moves, read [`examples/VISUAL_GUIDELINES.md`](addons/mcp_server/examples/VISUAL_GUIDELINES.md). It covers game-event signals, skin hooks, node tree rules, palette, motion, effects and the testing checklist.
 
+### G. Tasks (Long-Running Tool Calls)
+* **Constraint:** A task's `execute()` keeps running across frames after the client got its task ID. The game can change under it: units die, scenes unload, the client cancels.
+* **Standard:**
+  * Only mark a tool `taskSupport: "optional"` or `"required"` when it has a real game-side end (arrival, training done, fight over). Standing orders finish at once.
+  * Without a task (`MCPServer.get_task_id(args) == ""`), keep the old immediate behaviour.
+  * Mutate state only after `await get_tree().process_frame` (Execution Rule), then wait with `await get_tree().physics_frame` or game signals.
+  * Check `MCPServer.is_task_active(task_id)` every iteration. When it turns false, undo or stop the game-side work (halt units, refund queues) and return.
+  * Re-check that game objects still exist (`is_instance_valid`) after every `await`.
+  * Disconnect any signal you connected for the task before returning.
+
 ---
 
 ## 5. Directory & File Structure
@@ -107,7 +117,8 @@ Implementations must be organized precisely under the following structure inside
 res://
 ├── run_conformance_tests.sh         # Headless conformance test runner bash script
 ├── tests/
-│   └── spec_features_test.mjs       # SDK-client checks for newer spec features (run by the script above)
+│   ├── spec_features_test.mjs       # SDK-client checks for newer spec features (run by the script above)
+│   └── aoe_tasks_test.mjs           # Task checks against the running AoE demo (port 9091)
 ├── bin/                             # Optional repo-local Godot binary (git-ignored, tried first by the test runner)
 └── addons/
     └── mcp_server/
@@ -124,6 +135,7 @@ res://
         │   ├── mcp_protocol_handler.gd    # Handshake, request parser, and session mapper
         │   ├── mcp_tool.gd                # Base class interface for static script tools
         │   ├── mcp_tool_registry.gd       # Handles static/dynamic tool registry
+        │   ├── mcp_task_store.gd          # In-memory MCP task store (2025-11-25 tasks)
         │   ├── mcp_resource.gd            # Base class interface for static script resources
         │   ├── mcp_resource_registry.gd   # Handles static/dynamic resource registry
         │   └── mcp_command_group.gd       # Base descriptor class for custom groups
@@ -188,6 +200,9 @@ func get_annotations() -> Dictionary:  # readOnlyHint, destructiveHint, idempote
 
 func get_output_schema() -> Dictionary:  # when set, execute() must return structuredContent (or plain data)
     return {}
+
+func get_task_support() -> String:  # "forbidden" (default), "optional" or "required"
+    return "forbidden"
 
 func to_manifest() -> Dictionary:
     # Adds title, annotations, outputSchema and _meta when non-empty.

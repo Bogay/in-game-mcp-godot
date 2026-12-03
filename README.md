@@ -8,7 +8,7 @@ This project is inspired by [InGameMCP](https://github.com/yayapipi/InGameMCP), 
 
 ## ✨ Features
 
-- **Current MCP Spec:** Negotiates protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` per session. Supports tool titles, behaviour annotations and structured output (`outputSchema` / `structuredContent`).
+- **Current MCP Spec:** Negotiates protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` per session. Supports tool titles, behaviour annotations, structured output (`outputSchema` / `structuredContent`) and experimental **tasks** for tool calls that finish on game events.
 - **Dual Transport Layers:** Supports standard Server-Sent Events (**SSE** over HTTP) and raw **WebSockets** (configurable in Inspector or via `--mcp-transport`).
 - **Dynamic Tool Registry (`notifications/tools/list_changed`):** Fully supports runtime changes to capabilities. Instantly alerts external clients of tool additions or removals to trigger real-time rediscovery.
 - **MCP Resources System:** Expose live game variables, configuration sheets, or telemetry via [mcp_resource.gd](file:///home/bogay/workspace/in-game-mcp-godot/addons/mcp_server/core/mcp_resource.gd). Automatically triggers `notifications/resources/list_changed` notifications.
@@ -27,7 +27,9 @@ The workspace includes the automated test script and the plugin code located und
 ```text
 res://
 ├── run_conformance_tests.sh         # Headless script for conformance testing
-├── tests/spec_features_test.mjs     # Checks newer spec features (run by the script above)
+├── tests/
+│   ├── spec_features_test.mjs       # Checks newer spec features (run by the script above)
+│   └── aoe_tasks_test.mjs           # Checks task-capable AoE tools in the real game
 ├── bin/                             # Optional repo-local Godot binary (git-ignored)
 └── addons/mcp_server/
     ├── plugin.cfg                   # Editor plugin descriptor
@@ -43,6 +45,7 @@ res://
     │   ├── mcp_protocol_handler.gd  # JSON-RPC request and handshake controller
     │   ├── mcp_tool.gd              # Base class interface for static script tools
     │   ├── mcp_tool_registry.gd     # Dynamic and static tool manager
+    │   ├── mcp_task_store.gd        # In-memory store for MCP tasks (2025-11-25)
     │   ├── mcp_resource.gd          # Base class interface for static script resources
     │   ├── mcp_resource_registry.gd # Dynamic and static resource manager
     │   └── mcp_command_group.gd     # Base class for custom tool namespaces
@@ -85,6 +88,7 @@ A classic RPG playground containing a controllable blue Player character, red en
 An Age of Empires-style real-time strategy environment illustrating multi-agent and human player coexistence.
 - **Manual controls:** Drag-select units to move or mine resources (Wood, Gold, Food). Build Town Centers, Houses, or Barracks.
 - **AI hooks:** Exposes RTS tools (`aoe_get_game_state`, `aoe_command_units`, `aoe_spawn_unit`, `aoe_place_building`).
+- **Tasks:** Called as a task, `aoe_command_units` finishes when the units arrive or the target is destroyed, and `aoe_spawn_unit` finishes when the trained unit appears. Cancelling the task halts the units or refunds the queued unit.
 
 ### 3. MCP Visual App Demo (`mcp_app_demo.tscn`)
 Exposes an interactive HTML Visual Control Center.
@@ -268,6 +272,52 @@ MCPServer.register_function(
 
 You can also return `{ "structuredContent": {...}, "content": [...] }` yourself. If a tool declares an `outputSchema` but returns no `structuredContent`, the call becomes an error result, because spec-compliant clients would reject it anyway.
 
+#### Tasks (long-running calls)
+
+Some game actions take game time: units walking, a unit training. With **tasks** (spec `2025-11-25`, experimental), the client gets a task ID right away, polls `tasks/get`, and reads the outcome with `tasks/result` once the game says it is done. Older clients keep calling the tool normally.
+
+Opt in with `taskSupport`:
+
+| Value | Meaning |
+| :--- | :--- |
+| `forbidden` (default) | Never a task. A task request gets `-32601`. |
+| `optional` | Clients may call it either way. |
+| `required` | Only as a task. A normal call gets `-32601`. |
+
+The same `execute()` serves both modes. Use `MCPServer.get_task_id(args)` to tell them apart, `await` game events in task mode, and stop the game-side work when `MCPServer.is_task_active(task_id)` turns false (cancelled, expired, or the session ended):
+
+```gdscript
+MCPServer.register_function(
+    "move_player",
+    "Walks the player to x/y. As a task, finishes on arrival.",
+    { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"] },
+    func(args: Dictionary) -> Dictionary:
+        var target = Vector2(args.x, args.y)
+        await get_tree().process_frame          # Execution Rule
+        player.walk_to(target)
+        var task_id = MCPServer.get_task_id(args)
+        if task_id == "":
+            return { "content": [{ "type": "text", "text": "Walking." }] }
+        while player.position.distance_to(target) > 4.0:
+            if not MCPServer.is_task_active(task_id):
+                player.stop()                   # cancelled: undo the game-side work
+                return { "isError": true, "content": [{ "type": "text", "text": "Stopped." }] }
+            MCPServer.set_task_status_message(task_id, "%d px left" % player.position.distance_to(target))
+            await get_tree().physics_frame
+        return { "content": [{ "type": "text", "text": "Arrived." }] },
+    {},
+    { "taskSupport": "optional" }
+)
+```
+
+How tasks behave:
+
+- Tasks live in memory and belong to the session that created them. Other sessions get "Task not found".
+- `ttl` is clamped to 10 s – 1 h (default 5 min). A task that is still running when its ttl ends fails, and the tool sees `is_task_active()` turn false.
+- If the tool is unregistered or replaced while a task runs (for example on a scene change), the task fails.
+- A result with `isError: true` ends the task as `failed`. The server also sends `notifications/tasks/status` on every change.
+- `input_required` (asking the user mid-task) is not supported yet.
+
 ### 3. Command Groups with Prefixes
 Group multiple tools under a common prefix namespace (e.g. `admin_restart_game`, `admin_spawn_boss`). Tool names must match `^[a-zA-Z0-9_-]{1,64}$`, so use `_` or `-` as the separator:
 
@@ -376,6 +426,11 @@ The server supports standard JSON-RPC 2.0 frames:
 | `prompts/get` | Request | Fetches a specific mock prompt (in conformance mode). |
 | `notifications/message` | Notification | Server-bound logging streams to clients. |
 | `notifications/progress` | Notification | Server-bound process execution updates. |
+| `tasks/get` | Request | Status of a task (2025-11-25). |
+| `tasks/result` | Request | Waits for a task to finish and returns its tool result. |
+| `tasks/list` | Request | The session's tasks, paginated. |
+| `tasks/cancel` | Request | Cancels a running task. |
+| `notifications/tasks/status` | Notification | Sent from server when a task's status or message changes. |
 
 ---
 
@@ -387,7 +442,7 @@ Ensure that all tools adhere strictly to the JSON Schema specification using the
 ./run_conformance_tests.sh
 ```
 
-The script will launch Godot in headless mode, trigger `conformance_mode` to load mockup entities, and execute the official `@modelcontextprotocol/conformance` test suite. It then runs [`tests/spec_features_test.mjs`](tests/spec_features_test.mjs), which checks version negotiation, tool annotations, structured output, batching and the HTTP session lifecycle with the official SDK client.
+The script will launch Godot in headless mode, trigger `conformance_mode` to load mockup entities, and execute the official `@modelcontextprotocol/conformance` test suite. It then runs [`tests/spec_features_test.mjs`](tests/spec_features_test.mjs), which checks version negotiation, tool annotations, structured output, batching, the HTTP session lifecycle and tasks with the official SDK client. Finally it starts the AoE demo on port 9091 and runs [`tests/aoe_tasks_test.mjs`](tests/aoe_tasks_test.mjs) against the real game simulation.
 
 The script looks for Godot in this order:
 
