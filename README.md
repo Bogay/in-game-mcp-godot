@@ -33,6 +33,7 @@ res://
 │   ├── spec_features_test.mjs       # Checks newer spec features (run by the script above)
 │   ├── modern_features_test.mjs     # Checks 2026-07-28 features and the bridges between eras
 │   ├── game_tools_test.mjs          # Checks game-wide tools, exposed members and game events
+│   ├── vn_input_test.mjs            # Checks the visual novel's input requests and reader waits
 │   └── aoe_tasks_test.mjs           # Checks task-capable AoE tools in the real game
 ├── bin/                             # Optional repo-local Godot binary (git-ignored)
 └── addons/mcp_server/
@@ -102,7 +103,8 @@ A classic RPG playground containing a controllable blue Player character, red en
 An Age of Empires-style real-time strategy environment illustrating multi-agent and human player coexistence.
 - **Manual controls:** Drag-select units to move or mine resources (Wood, Gold, Food). Build Town Centers, Houses, or Barracks.
 - **AI hooks:** Exposes RTS tools (`aoe_get_game_state`, `aoe_command_units`, `aoe_spawn_unit`, `aoe_place_building`).
-- **Tasks:** Called as a task, `aoe_command_units` finishes when the units arrive or the target is destroyed, and `aoe_spawn_unit` finishes when the trained unit appears. Cancelling the task halts the units or refunds the queued unit.
+- **Tasks:** Called as a task, `aoe_command_units` finishes when the units arrive or the target is destroyed, `aoe_spawn_unit` when the trained unit appears, and `aoe_place_building` when the building is complete. Cancelling the task halts the units, refunds the queued unit, or removes the site and refunds the wood.
+- **Events:** `aoe.unit_trained`, `aoe.building_completed`, `aoe.entity_destroyed` and `aoe.order_failed`, filtered by `{ "owner": <player> }`, through the events extension or `poll_game_events`. Also registers `take_screenshot`, `control_time` and `get_game_logs`.
 
 ### 3. MCP Visual App Demo (`mcp_app_demo.tscn`)
 Exposes an interactive HTML Visual Control Center.
@@ -118,6 +120,7 @@ A turn-based deckbuilder ("Lantern Duel") with three fights. The tool list follo
 ### 5. Visual Novel Demo (`visual_novel_demo.tscn`)
 A short mystery ("The Dark Lamp at Gull Point") where the AI acts as a co-writer.
 - **Manual controls:** Click choices to read the story. Choices that point at unwritten scenes show as "not written yet".
+- **Asking the reader:** `vn_ask_reader` shows the scene's available choices to the person using the AI client (an input request: elicitation) and takes the one they pick; if the story moved meanwhile, it asks again about the new scene. `vn_wait_for_reader` waits for the in-game reader to click a choice; as a task it waits as long as needed.
 - **AI hooks:** Read and play the story (`vn_get_current`, `vn_choose`, `vn_jump`), list nodes with pagination (`vn_list_nodes`, which also returns `missing_targets`), and write new content (`vn_write_node`, `vn_add_choice`, `vn_add_character`). Seed nodes cannot be overwritten.
 - **Resources:** Story nodes are read through the resource template `vn://node/{id}` (node ids complete via `completion/complete`), and clients subscribed to a node get `notifications/resources/updated` when it is rewritten or gains a choice. Also `vn://characters` and `vn://writing-guide`. The story is capped at 60 nodes to protect the context window.
 
@@ -635,7 +638,7 @@ Ensure that all tools adhere strictly to the JSON Schema specification using the
 ./run_conformance_tests.sh
 ```
 
-The script will launch Godot in headless mode, trigger `conformance_mode` to load mockup entities, and execute the official `@modelcontextprotocol/conformance` test suite. It runs it twice: the stable release for the session-based protocols, and the pre-release (installed as `conformance-next`) with `--requirements 2026-07-28`, which also covers input requests and the tasks extension. [`tests/modern_features_test.mjs`](tests/modern_features_test.mjs) adds checks for listen streams, logs and progress on response streams, cancellation, signed state and the bridge that lets older clients answer input requests. [`tests/game_tools_test.mjs`](tests/game_tools_test.mjs) checks the game-wide tools, exposed members and the events extension. It then runs [`tests/spec_features_test.mjs`](tests/spec_features_test.mjs), which checks version negotiation, tool annotations, structured output, batching, the HTTP session lifecycle and tasks with the official SDK client. Finally it starts the AoE demo on port 9091 and runs [`tests/aoe_tasks_test.mjs`](tests/aoe_tasks_test.mjs) against the real game simulation.
+The script will launch Godot in headless mode, trigger `conformance_mode` to load mockup entities, and execute the official `@modelcontextprotocol/conformance` test suite. It runs it twice: the stable release for the session-based protocols, and the pre-release (installed as `conformance-next`) with `--requirements 2026-07-28`, which also covers input requests and the tasks extension. [`tests/modern_features_test.mjs`](tests/modern_features_test.mjs) adds checks for listen streams, logs and progress on response streams, cancellation, signed state and the bridge that lets older clients answer input requests. [`tests/game_tools_test.mjs`](tests/game_tools_test.mjs) checks the game-wide tools, exposed members and the events extension, and [`tests/vn_input_test.mjs`](tests/vn_input_test.mjs) runs the visual novel on port 9092 to check input requests in both eras and waiting for the reader. It then runs [`tests/spec_features_test.mjs`](tests/spec_features_test.mjs), which checks version negotiation, tool annotations, structured output, batching, the HTTP session lifecycle and tasks with the official SDK client. Finally it starts the AoE demo on port 9091 and runs [`tests/aoe_tasks_test.mjs`](tests/aoe_tasks_test.mjs) against the real game simulation.
 
 The script looks for Godot in this order:
 

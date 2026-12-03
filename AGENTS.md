@@ -142,6 +142,7 @@ res://
 │   ├── spec_features_test.mjs       # SDK-client checks for newer spec features (run by the script above)
 │   ├── modern_features_test.mjs     # 2026-07-28 checks and the bridges between protocol eras
 │   ├── game_tools_test.mjs          # Game-wide tools, exposed members and the events extension
+│   ├── vn_input_test.mjs            # Visual novel input requests and reader waits (port 9092)
 │   ├── lib/mcp_http.mjs             # Raw 2026-07-28 HTTP helpers shared by the tests
 │   └── aoe_tasks_test.mjs           # Task checks against the running AoE demo (port 9091)
 ├── bin/                             # Optional repo-local Godot binary (git-ignored, tried first by the test runner)
