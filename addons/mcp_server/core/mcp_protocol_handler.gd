@@ -60,6 +60,7 @@ const INPUT_CAPABILITIES := {
 
 const MCPTaskStore = preload("res://addons/mcp_server/core/mcp_task_store.gd")
 const MCPEventHub = preload("res://addons/mcp_server/core/mcp_event_hub.gd")
+const MCPSkillRegistry = preload("res://addons/mcp_server/core/mcp_skill_registry.gd")
 const ErrorCode = preload("res://addons/mcp_server/core/mcp_error_codes.gd")
 
 # Handshake states: 0 = Uninitialized, 1 = Initializing, 2 = Initialized
@@ -97,6 +98,10 @@ var task_store = MCPTaskStore.new()
 
 ## Game events (io.modelcontextprotocol/events extension, 2026-07-28 requests).
 var event_hub = MCPEventHub.new()
+
+## Agent Skills (io.modelcontextprotocol/skills). Their files are resources in both eras;
+## skills/list, skills/get and resources/directory/read are 2026-07-28 methods.
+var skill_registry = MCPSkillRegistry.new()
 
 ## A client request that is being handled. Tools find it through args._meta.request_key.
 class RequestEntry extends RefCounted:
@@ -578,6 +583,7 @@ func _capabilities(modern: bool, legacy_version: String = "") -> Dictionary:
         capabilities["extensions"] = {
             TASKS_EXTENSION: {},
             MCPEventHub.EXTENSION_ID: { "listChanged": true },
+            MCPSkillRegistry.EXTENSION_ID: { "directoryRead": true },
         }
     elif legacy_version >= TASKS_SINCE:
         capabilities["tasks"] = {
@@ -601,12 +607,15 @@ func _list_resources() -> Array:
         ]
     for manifest in resource_registry.cached_manifests:
         res_list.append(manifest)
+    res_list.append_array(skill_registry.resource_manifests())
     return res_list
 
 ## Contents of a resource, or [] when the URI is unknown.
 func _read_resource(uri: String) -> Array:
     var contents = []
-    if conformance_mode:
+    if uri.begins_with("skill://"):
+        contents = skill_registry.read(uri)
+    if contents.is_empty() and conformance_mode:
         if uri == "test://static-text":
             contents = [{ "uri": "test://static-text", "mimeType": "text/plain", "text": "This is static text resource content." }]
         elif uri == "test://static-binary":
@@ -1081,6 +1090,29 @@ func _process_modern(message: Dictionary, context: RefCounted) -> Variant:
             return _modern_ok(id, { "completion": completion })
         "tasks/get", "tasks/update", "tasks/cancel":
             return _modern_task_method(id, method, params, caps, context)
+        "skills/list":
+            var page: Dictionary = skill_registry.list_page(params.get("cursor"))
+            if page.is_empty():
+                return _modern_error(id, ErrorCode.INVALID_PARAMS, "Invalid cursor", null, context)
+            var listing := { "skills": page["skills"] }
+            if page["nextCursor"] != "":
+                listing["nextCursor"] = page["nextCursor"]
+            return _modern_ok(id, listing, CACHE_TTL_LIST_MS)
+        "skills/get":
+            var skill_uri = params.get("uri", "")
+            var skill = skill_registry.find_by_uri(skill_uri if skill_uri is String else "")
+            if skill == null:
+                return _modern_error(id, ErrorCode.INVALID_PARAMS, "No skill is served at %s" % str(skill_uri), { "uri": skill_uri }, context)
+            return _modern_ok(id, { "skill": skill_registry.entry(skill) }, CACHE_TTL_LIST_MS)
+        "resources/directory/read":
+            var dir_uri = params.get("uri", "")
+            var listing: Dictionary = skill_registry.read_directory(dir_uri if dir_uri is String else "", params.get("cursor"))
+            if listing.has("error"):
+                return _modern_error(id, ErrorCode.INVALID_PARAMS, listing["error"], { "uri": dir_uri }, context)
+            var result := { "resources": listing["resources"] }
+            if listing["nextCursor"] != "":
+                result["nextCursor"] = listing["nextCursor"]
+            return _modern_ok(id, result, CACHE_TTL_LIST_MS)
         "events/list":
             return _modern_ok(id, { "events": event_hub.manifests() })
         "events/poll", "events/stream":

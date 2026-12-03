@@ -50,6 +50,9 @@ var exposure = MCPExposureClass.new(tool_registry)
 ## Game events for the events extension (register_event / emit_event).
 var event_hub:
     get: return protocol_handler.event_hub
+## Agent Skills served as skill:// resources (register_skill_directory and friends).
+var skill_registry:
+    get: return protocol_handler.skill_registry
 ## Recent engine errors, warnings and prints (Godot 4.5+), read by the get_game_logs tool.
 ## null when the engine has no Logger class.
 var log_capture: RefCounted
@@ -97,6 +100,8 @@ func _ready() -> void:
     resources_changed.connect(_on_resources_changed)
     event_hub.list_changed.connect(
         func(): protocol_handler.notify_listeners("eventsListChanged", "notifications/events/list_changed"))
+    # Skill files are resources, so a skill change is a resource list change.
+    skill_registry.changed.connect(func(): resources_changed.emit())
     
     # 2. Automatically start the server if configured
     if auto_start:
@@ -356,6 +361,33 @@ func expose_method(node: Node, method: String, description: String = "") -> void
 ## Removes everything exposed on a node (freed nodes drop out on their own).
 func unexpose_node(node: Node) -> void:
     exposure.unexpose_node(node)
+
+# --- Agent Skills (io.modelcontextprotocol/skills) ---
+
+## Serves the skill in a res:// folder (a SKILL.md with name and description in its YAML
+## frontmatter, plus any supporting files) as skill://<prefix>/<name>/... resources.
+## The folder name must equal the skill name. Returns the skill path, or "" on errors.
+## Exported games: add "*.md" (and other skill file types) to the export include filter.
+func register_skill_directory(res_dir: String, prefix: String = "") -> String:
+    return skill_registry.add_directory(res_dir, prefix)
+
+## Serves every direct subfolder of res_dir that holds a SKILL.md. Returns how many.
+func register_skills_in(res_dir: String, prefix: String = "") -> int:
+    return skill_registry.add_directories_in(res_dir, prefix)
+
+## Serves a skill from memory: files maps "SKILL.md" and other relative paths to
+## String or PackedByteArray contents. Returns the skill path, or "".
+func register_skill(prefix: String, files: Dictionary) -> String:
+    return skill_registry.add_files(prefix, files)
+
+## Serves a skill whose files are built on every read: build() returns the same kind of
+## Dictionary as register_skill(). Clients see resources: "dynamic" (no digests).
+func register_dynamic_skill(prefix: String, build: Callable) -> String:
+    return skill_registry.add_dynamic(prefix, build)
+
+## Stops serving a skill ("<prefix>/<name>", as returned by the register functions).
+func unregister_skill(skill_path: String) -> void:
+    skill_registry.remove(skill_path)
 
 # --- Game events (io.modelcontextprotocol/events) ---
 
