@@ -59,6 +59,7 @@ const INPUT_CAPABILITIES := {
 }
 
 const MCPTaskStore = preload("res://addons/mcp_server/core/mcp_task_store.gd")
+const MCPEventHub = preload("res://addons/mcp_server/core/mcp_event_hub.gd")
 const ErrorCode = preload("res://addons/mcp_server/core/mcp_error_codes.gd")
 
 # Handshake states: 0 = Uninitialized, 1 = Initializing, 2 = Initialized
@@ -93,6 +94,9 @@ const DEFAULT_REQUEST_TIMEOUT_SEC := 60.0
 
 ## Tasks created by tools/call (legacy task-augmented calls and the modern extension).
 var task_store = MCPTaskStore.new()
+
+## Game events (io.modelcontextprotocol/events extension, 2026-07-28 requests).
+var event_hub = MCPEventHub.new()
 
 ## A client request that is being handled. Tools find it through args._meta.request_key.
 class RequestEntry extends RefCounted:
@@ -201,6 +205,7 @@ func reset_sessions() -> void:
         if listener:
             listener.ended.emit()
     listeners.clear()
+    event_hub.close_all()
     task_store.clear()
     handshake_states.clear()
     session_versions.clear()
@@ -570,7 +575,10 @@ func _capabilities(modern: bool, legacy_version: String = "") -> Dictionary:
     if modern:
         capabilities["completions"] = {}
         capabilities["logging"] = {}
-        capabilities["extensions"] = { TASKS_EXTENSION: {} }
+        capabilities["extensions"] = {
+            TASKS_EXTENSION: {},
+            MCPEventHub.EXTENSION_ID: { "listChanged": true },
+        }
     elif legacy_version >= TASKS_SINCE:
         capabilities["tasks"] = {
             "list": {},
@@ -1073,6 +1081,26 @@ func _process_modern(message: Dictionary, context: RefCounted) -> Variant:
             return _modern_ok(id, { "completion": completion })
         "tasks/get", "tasks/update", "tasks/cancel":
             return _modern_task_method(id, method, params, caps, context)
+        "events/list":
+            return _modern_ok(id, { "events": event_hub.manifests() })
+        "events/poll", "events/stream":
+            var arguments = params.get("arguments", {})
+            arguments = {} if arguments == null else arguments
+            var problem: Dictionary = event_hub.validate_subscription(params.get("name"), arguments)
+            if not problem.is_empty():
+                return _modern_error(id, problem["code"], problem["message"], problem.get("data"), context)
+            if method == "events/poll":
+                return _modern_ok(id, event_hub.poll(params["name"], arguments, params.get("cursor"), params.get("maxAgeMs"), params.get("maxEvents")))
+            if context == null:
+                return _modern_error(id, ErrorCode.METHOD_NOT_FOUND, "events/stream needs the Streamable HTTP transport", null, context)
+            var closing: Dictionary = await event_hub.open_stream(context, id, params["name"], arguments,
+                params.get("cursor"), params.get("maxAgeMs"), params.get("heartbeatMs"))
+            if closing.has("error"):
+                return _modern_error(id, closing["error"]["code"], closing["error"]["message"], closing["error"].get("data"), context)
+            return _modern_ok(id, closing)
+        "events/subscribe", "events/unsubscribe":
+            return _modern_error(id, ErrorCode.UNSUPPORTED, "Webhook delivery is not offered; use events/poll or events/stream.",
+                { "feature": "deliveryMode", "value": "webhook" }, context)
         _:
             # Includes methods removed in 2026-07-28: initialize, ping, logging/setLevel,
             # resources/subscribe, resources/unsubscribe, tasks/result, tasks/list.
@@ -1097,6 +1125,8 @@ func _validate_headers(method: String, params: Dictionary, body_version: String,
             expected = params.get("uri")
         "tasks/get", "tasks/update", "tasks/cancel":
             expected = params.get("taskId")
+        "events/poll", "events/stream", "events/subscribe", "events/unsubscribe":
+            expected = params.get("name")
     if expected is String:
         if not context.has_header("mcp-name"):
             return "Missing Mcp-Name header"
@@ -1268,7 +1298,7 @@ func _listen(id: Variant, params: Dictionary, caps: Dictionary, context: RefCoun
     var requested = params.get("notifications")
     requested = requested if requested is Dictionary else {}
     var honored := {}
-    for flag in ["toolsListChanged", "resourcesListChanged"]:
+    for flag in ["toolsListChanged", "resourcesListChanged", "eventsListChanged"]:
         if requested.get(flag) == true:
             honored[flag] = true
     if conformance_mode and requested.get("promptsListChanged") == true:

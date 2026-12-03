@@ -38,6 +38,18 @@ const MISSING_REQUIRED_CLIENT_CAPABILITY := -32021
 ## error.data has "supported" (Array) and "requested".
 const UNSUPPORTED_PROTOCOL_VERSION := -32022
 
+# --- General-purpose codes from the Events extension (SEP-3415) ---
+
+## A referenced entity does not exist, e.g. an unknown event name (data.kind = "event").
+const NOT_FOUND := -32023
+## The caller may not use this entity with these arguments.
+const FORBIDDEN := -32024
+## A server limit was reached; data.limit names it (e.g. "streams").
+const RESOURCE_EXHAUSTED := -32025
+## Well-formed, but this option is not offered here, e.g. webhook delivery
+## (data = { "feature": "deliveryMode", "value": "webhook" }).
+const UNSUPPORTED := -32026
+
 # --- Server-defined (-32000 to -32099), same values as the official TypeScript SDK ---
 
 ## A request arrived before the initialize handshake finished.

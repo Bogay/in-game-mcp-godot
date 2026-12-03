@@ -35,6 +35,7 @@ const MCPProtocolHandlerClass = preload("res://addons/mcp_server/core/mcp_protoc
 const MCPWebSocketTransportClass = preload("res://addons/mcp_server/core/mcp_websocket_transport.gd")
 const MCPSSETransportClass = preload("res://addons/mcp_server/core/mcp_sse_transport.gd")
 const MCPWebMCPBridgeClass = preload("res://addons/mcp_server/core/mcp_webmcp_bridge.gd")
+const MCPExposureClass = preload("res://addons/mcp_server/core/mcp_exposure.gd")
 ## JSON-RPC error codes, also reachable as MCPServer.ErrorCode.REQUEST_TIMEOUT etc.
 const ErrorCode = preload("res://addons/mcp_server/core/mcp_error_codes.gd")
 
@@ -44,6 +45,14 @@ var resource_registry = MCPResourceRegistryClass.new()
 var protocol_handler = MCPProtocolHandlerClass.new(tool_registry, resource_registry)
 var active_transport: RefCounted
 var webmcp_bridge: RefCounted
+## Allowlisted node properties and methods (expose_property / expose_method).
+var exposure = MCPExposureClass.new(tool_registry)
+## Game events for the events extension (register_event / emit_event).
+var event_hub:
+    get: return protocol_handler.event_hub
+## Recent engine errors, warnings and prints (Godot 4.5+), read by the get_game_logs tool.
+## null when the engine has no Logger class.
+var log_capture: RefCounted
 
 ## Backwards compatibility accessors for external tools and scenes
 var available_tools: Dictionary:
@@ -62,6 +71,11 @@ var connected_peers: Array:
         return []
 
 func _ready() -> void:
+    # Keep serving while the game is paused (control_time tool, pause menus).
+    process_mode = Node.PROCESS_MODE_ALWAYS
+    if ClassDB.class_exists("Logger") and OS.has_method("add_logger"):
+        log_capture = load("res://addons/mcp_server/core/mcp_log_capture.gd").new()
+        OS.call("add_logger", log_capture)
     _load_config()
     protocol_handler.conformance_mode = conformance_mode
     protocol_handler.instructions = instructions
@@ -81,6 +95,8 @@ func _ready() -> void:
     )
     tools_changed.connect(_on_tools_changed)
     resources_changed.connect(_on_resources_changed)
+    event_hub.list_changed.connect(
+        func(): protocol_handler.notify_listeners("eventsListChanged", "notifications/events/list_changed"))
     
     # 2. Automatically start the server if configured
     if auto_start:
@@ -136,11 +152,16 @@ func _load_config() -> void:
 const TASK_SWEEP_INTERVAL_MS := 500
 var _next_task_sweep_ms := 0
 
+func _exit_tree() -> void:
+    if log_capture and OS.has_method("remove_logger"):
+        OS.call("remove_logger", log_capture)
+
 func _process(_delta: float) -> void:
     if active_transport:
         active_transport.poll()
     var now = Time.get_ticks_msec()
     _flush_resource_updates(now)
+    event_hub.tick(now)
     if now >= _next_task_sweep_ms:
         _next_task_sweep_ms = now + TASK_SWEEP_INTERVAL_MS
         protocol_handler.task_store.sweep(
@@ -319,6 +340,68 @@ func is_request_active(args: Dictionary) -> bool:
         return is_task_active(task_id)
     var meta = args.get("_meta", {})
     return protocol_handler.is_request_active(meta if meta is Dictionary else {})
+
+# --- Allowlisted node access ---
+
+## Lets AI clients read (and, if writable, set) one property of a node through the
+## list_exposed and set_exposed_property tools. Nothing is reachable unless exposed.
+func expose_property(node: Node, property: String, writable: bool = true) -> void:
+    exposure.expose_property(node, property, writable)
+
+## Lets AI clients call one method of a node through call_exposed_method.
+## Arguments are converted from JSON using the method's declared types.
+func expose_method(node: Node, method: String, description: String = "") -> void:
+    exposure.expose_method(node, method, description)
+
+## Removes everything exposed on a node (freed nodes drop out on their own).
+func unexpose_node(node: Node) -> void:
+    exposure.unexpose_node(node)
+
+# --- Game events (io.modelcontextprotocol/events) ---
+
+## Declares an event type clients can subscribe to (events/list, events/poll, events/stream).
+## payload_schema describes the data you emit; input_schema the subscription arguments.
+## By default an argument that matches a payload field filters on it (e.g. { "owner": 0 });
+## pass filter = func(arguments, data) -> bool for anything else.
+func register_event(event_name: String, description: String, payload_schema: Dictionary, input_schema: Dictionary = {}, filter: Callable = Callable()) -> void:
+    event_hub.register_event(event_name, description, payload_schema, input_schema, filter)
+
+func unregister_event(event_name: String) -> void:
+    event_hub.unregister_event(event_name)
+
+## Records an occurrence and delivers it to push streams; pollers get it on their next poll.
+## Keep data small (ids, names, positions); clients fetch details with tools.
+func emit_event(event_name: String, data: Dictionary, event_id: String = "") -> void:
+    event_hub.emit_event(event_name, data, event_id)
+
+## Registers the poll_game_events tool, so clients without the events extension
+## (most clients today) can read the same events.
+func register_event_poll_tool() -> void:
+    register_function("poll_game_events",
+        "Reads game events. Without 'name' it lists the event types. With 'name', start with cursor null " +
+        "(meaning: from now), then pass the returned cursor to get only newer events.",
+        {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Event type, from the list this tool returns without a name." },
+                "arguments": { "type": "object", "description": "Filters, e.g. { \"owner\": 0 }.", "default": {} },
+                "cursor": { "type": ["string", "null"], "default": null },
+                "max_events": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 }
+            }
+        },
+        func(args: Dictionary) -> Dictionary:
+            if not args.has("name"):
+                var types = event_hub.manifests().map(func(m): return { "name": m.name, "description": m.description, "payloadSchema": m.payloadSchema })
+                return { "content": [{ "type": "text", "text": JSON.stringify({ "eventTypes": types }) }] }
+            var arguments = args.get("arguments", {})
+            var problem = event_hub.validate_subscription(args["name"], arguments)
+            if not problem.is_empty():
+                return { "isError": true, "content": [{ "type": "text", "text": problem["message"] }] }
+            var page = event_hub.poll(args["name"], arguments if arguments is Dictionary else {}, args.get("cursor"), null, args.get("max_events"))
+            page.erase("nextPollMs")
+            return { "content": [{ "type": "text", "text": JSON.stringify(page) }] },
+        {},
+        { "title": "Poll Game Events", "annotations": { "readOnlyHint": true, "openWorldHint": false } })
 
 # --- Broadcast and Notifications ---
 
