@@ -32,9 +32,11 @@ const MAX_PAGE_SIZE = 20
 const NODE_URI_PREFIX = "vn://node/"
 const NODE_URI_TEMPLATE = "vn://node/{id}"
 const CHARACTERS_URI = "vn://characters"
-const INSTRUCTIONS = "You co-write a visual novel. Call vn_get_current to see where the reader is, vn_list_nodes to find missing_targets, and read vn://writing-guide before vn_write_node. Read any node as vn://node/<id>."
+const INSTRUCTIONS = "You co-write a visual novel. Call vn_get_current to see where the reader is, vn_list_nodes to find missing_targets, and read vn://writing-guide before vn_write_node. Read any node as vn://node/<id>. Let your user pick the path with vn_ask_reader, or follow the in-game reader with vn_wait_for_reader."
 const GUIDE_URI = "vn://writing-guide"
-const TOOL_NAMES = ["vn_get_current", "vn_choose", "vn_list_nodes", "vn_write_node", "vn_add_choice", "vn_add_character", "vn_jump"]
+const TOOL_NAMES = ["vn_get_current", "vn_choose", "vn_list_nodes", "vn_write_node", "vn_add_choice", "vn_add_character", "vn_jump",
+    "vn_ask_reader", "vn_wait_for_reader"]
+const MAX_WAIT_SECONDS = 120
 
 const WRITING_GUIDE = """# Writing guide for The Dark Lamp at Gull Point
 
@@ -399,6 +401,41 @@ func _register_mcp_capabilities() -> void:
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
         }
     )
+    MCPServer.register_function(
+        "vn_ask_reader",
+        "Asks the person using the AI client which available choice to take in the current scene (shown as a form), then takes it like vn_choose. Needs a client that can show questions (elicitation).",
+        {
+            "type": "object",
+            "properties": {
+                "question": { "type": "string", "maxLength": 200, "description": "Optional question shown above the choices." }
+            },
+            "required": []
+        },
+        _on_ask_reader,
+        {},
+        {
+            "title": "Ask the Reader",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+        }
+    )
+    MCPServer.register_function(
+        "vn_wait_for_reader",
+        "Waits until the reader picks a choice in the game window, then returns the new scene. As a task it waits as long as needed; otherwise up to timeout_seconds.",
+        {
+            "type": "object",
+            "properties": {
+                "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECONDS, "default": 30 }
+            },
+            "required": []
+        },
+        _on_wait_for_reader,
+        {},
+        {
+            "title": "Wait for the Reader",
+            "annotations": { "readOnlyHint": true, "openWorldHint": false },
+            "taskSupport": "optional"
+        }
+    )
 
     MCPServer.register_dynamic_resource(
         GUIDE_URI,
@@ -421,10 +458,13 @@ func _register_mcp_capabilities() -> void:
 
 # --- Tool Callback Handlers ---
 func _on_get_current(_args: Dictionary) -> Dictionary:
+    return _ok(_current_view())
+
+func _current_view() -> Dictionary:
     var view = _node_view(current_id)
     view["flags"] = flags.keys()
     view["recent_history"] = history.slice(max(0, history.size() - 5))
-    return _ok(view)
+    return view
 
 func _on_choose(args: Dictionary) -> Dictionary:
     var error = _choose(int(args.get("choice_index", -1)))
@@ -432,6 +472,88 @@ func _on_choose(args: Dictionary) -> Dictionary:
         return _error(error)
     call_deferred("_refresh_ui")
     return _on_get_current({})
+
+## Round 1 asks the client's user (MCPServer.input_required); round 2 takes the answer.
+## The signed state remembers the scene asked about: if the story moved meanwhile,
+## the reader is asked again about the new scene.
+func _on_ask_reader(args: Dictionary) -> Dictionary:
+    var available = []
+    var choices: Array = nodes[current_id]["choices"]
+    for i in choices.size():
+        if _choice_status(choices[i]) == "":
+            available.append({ "index": i, "text": choices[i]["text"] })
+    if available.is_empty():
+        return _error("No choice can be taken here (an ending, or the targets are not written yet).")
+    
+    var answer = MCPServer.get_input_response(args, "reader_choice")
+    if answer is Dictionary and MCPServer.get_request_state(args).get("node") == current_id:
+        if answer.get("action") != "accept":
+            _log_message("Reader: declined to choose.")
+            return _ok({ "chosen": false, "reader_action": str(answer.get("action", "")) })
+        var content = answer.get("content")
+        var picked = str(content.get("choice", "")) if content is Dictionary else ""
+        for option in available:
+            if option["text"] == picked:
+                var error = _choose(option["index"])
+                if error != "":
+                    return _error(error)
+                _log_message("Reader: picked \"%s\"." % picked)
+                call_deferred("_refresh_ui")
+                var view = _current_view()
+                view["chosen"] = true
+                return _ok(view)
+    
+    if not MCPServer.client_supports(args, "elicitation"):
+        return _error("This client cannot show questions to its user (no elicitation). Use vn_choose, or vn_wait_for_reader for the in-game reader.")
+    var question = str(args.get("question", "")).strip_edges().left(200)
+    if question == "":
+        var speaker = characters.get(nodes[current_id]["speaker"], {}).get("name", "Narrator")
+        question = "%s: \"%s\" What happens next?" % [speaker, str(nodes[current_id]["text"]).left(160)]
+    return MCPServer.input_required({
+        "reader_choice": {
+            "method": "elicitation/create",
+            "params": {
+                "message": question,
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {
+                        "choice": { "type": "string", "title": "Choice", "enum": available.map(func(o): return o["text"]) }
+                    },
+                    "required": ["choice"]
+                }
+            }
+        }
+    }, { "node": current_id })
+
+## Waits for the next choice taken in the story (the reader clicking, or vn_choose).
+func _on_wait_for_reader(args: Dictionary) -> Dictionary:
+    var task_id = MCPServer.get_task_id(args)
+    var deadline = Time.get_ticks_msec() + clampi(int(args.get("timeout_seconds", 30)), 1, MAX_WAIT_SECONDS) * 1000
+    # Lambdas capture locals by value, so shared state lives in a Dictionary.
+    var moved = { "from": "", "to": "" }
+    var on_changed = func(from_id: String, to_id: String, how: String, _choice_index: int) -> void:
+        if how == "choice" and moved["to"] == "":
+            moved["from"] = from_id
+            moved["to"] = to_id
+    scene_changed.connect(on_changed)
+    var outcome = ""
+    while moved["to"] == "":
+        if not MCPServer.is_request_active(args):
+            outcome = "stopped"
+            break
+        if task_id == "" and Time.get_ticks_msec() >= deadline:
+            outcome = "timeout"
+            break
+        if task_id != "":
+            MCPServer.set_task_status_message(task_id, "Waiting for the reader at '%s'." % current_id)
+        await get_tree().process_frame
+    scene_changed.disconnect(on_changed)
+    if outcome != "":
+        return _ok({ "moved": false, "reason": outcome, "current": current_id })
+    var view = _current_view()
+    view["moved"] = true
+    view["from"] = moved["from"]
+    return _ok(view)
 
 func _on_list_nodes(args: Dictionary) -> Dictionary:
     var offset = max(0, int(args.get("offset", 0)))
