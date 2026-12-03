@@ -147,6 +147,9 @@ Implementations must be organized precisely under the following structure inside
 ```text
 res://
 ├── run_conformance_tests.sh         # Headless conformance test runner bash script
+├── CHANGELOG.md                     # Release notes; add an entry with every user-visible change
+├── .gitattributes                   # export-ignore: release archives hold only the addon, LICENSE, README, CHANGELOG
+├── scripts/                         # package_addon.sh (release zip), aoe_agents.js (sample client)
 ├── tests/
 │   ├── spec_features_test.mjs       # SDK-client checks for newer spec features (run by the script above)
 │   ├── modern_features_test.mjs     # 2026-07-28 checks and the bridges between protocol eras

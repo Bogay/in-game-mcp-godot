@@ -34,7 +34,8 @@ const META_SUBSCRIPTION_ID := "io.modelcontextprotocol/subscriptionId"
 ## Tasks extension identifier (2026-07-28).
 const TASKS_EXTENSION := "io.modelcontextprotocol/tasks"
 
-const SERVER_INFO := { "name": "godot-in-game-mcp-server", "version": "1.0.0" }
+## Keep the version in step with plugin.cfg (tests/spec_features_test.mjs checks it).
+const SERVER_INFO := { "name": "godot-in-game-mcp-server", "version": "2.0.0" }
 
 ## Caching hints (ttlMs) for modern results. Tools and resources change with the
 ## game scene, so lists are cached briefly and reads not at all.

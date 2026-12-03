@@ -157,6 +157,8 @@ Mold is **not included in this repository**. Its non-commercial license does not
 3. Navigate to **Project Settings** -> **Plugins** and set **In-Game MCP Server** status to **Enabled**.
 4. The addon automatically registers `MCPServer` as a global Autoload singleton.
 
+Release archives (GitHub downloads, the Godot Asset Library) contain only `addons/mcp_server`, `LICENSE`, `README.md` and [`CHANGELOG.md`](CHANGELOG.md); `.gitattributes` keeps tests, docs and `project.godot` out. `scripts/package_addon.sh` builds the same zip into `dist/` and checks it. Upgrading from 1.x: see the **Changed** section of the changelog.
+
 ### Configuration Hierarchy
 
 Server settings are evaluated in the following order of precedence (highest to lowest):

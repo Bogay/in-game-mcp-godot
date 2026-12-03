@@ -8,6 +8,8 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
+import { readFileSync } from "node:fs";
+
 const URL_ = process.argv[2] ?? "http://127.0.0.1:9090/sse";
 let failures = 0;
 
@@ -51,6 +53,16 @@ for (const v of ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]) {
 {
     const { version } = await rawSession("1999-01-01");
     check("answers unknown version with latest", version === "2025-11-25", `got ${version}`);
+}
+
+{
+    const init = await post({
+        jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "version", version: "0" } },
+    });
+    const pluginVersion = readFileSync(new URL("../addons/mcp_server/plugin.cfg", import.meta.url), "utf8").match(/^version="([^"]+)"/m)?.[1];
+    check("serverInfo.version matches plugin.cfg", init.json?.result?.serverInfo?.version === pluginVersion,
+        `${init.json?.result?.serverInfo?.version} vs ${pluginVersion}`);
 }
 
 console.log("Tool manifests and structured output (SDK client)");

@@ -1,0 +1,17 @@
+# Release archives (git archive, GitHub downloads, the Godot Asset Library) contain only
+# the addon, the license, the README and the changelog. Everything below stays in the repo.
+/.gitattributes      export-ignore
+/.gitignore          export-ignore
+/.mcp.json           export-ignore
+/.vscode             export-ignore
+/AGENTS.md           export-ignore
+/docs                export-ignore
+/package.json        export-ignore
+/project.godot       export-ignore
+/run_conformance_tests.sh export-ignore
+/scripts             export-ignore
+/tests               export-ignore
+/workshop            export-ignore
+
+# Keep shell scripts runnable when checked out on Windows.
+*.sh text eol=lf
