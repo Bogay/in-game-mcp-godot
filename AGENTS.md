@@ -155,6 +155,8 @@ res://
 │   ├── skills_test.mjs              # Skills: digests, dynamic skills, directories, legacy reads
 │   ├── mcp_app_test.mjs             # MCP App demo and bearer token (port 9093)
 │   ├── csharp/compile_check.sh      # Compiles the C# examples against GodotSharp (needs dotnet)
+│   ├── webmcp_test.mjs              # WebMCP JS glue against a mock modelContext
+│   ├── godot/webmcp_bridge_test.gd  # WebMCP bridge helpers, headless (godot -s)
 │   ├── lib/mcp_http.mjs             # Raw 2026-07-28 HTTP helpers shared by the tests
 │   └── aoe_tasks_test.mjs           # Task checks against the running AoE demo (port 9091)
 ├── bin/                             # Optional repo-local Godot binary (git-ignored, tried first by the test runner)
@@ -169,6 +171,7 @@ res://
         ├── core/                    # Core protocol base classes
         │   ├── mcp_base_transport.gd      # Abstract base class for server transport
         │   ├── mcp_websocket_transport.gd # WebSocket server transport
+        │   ├── mcp_webmcp_bridge.gd       # Web exports: tools for document.modelContext (WebMCP)
         │   ├── mcp_sse_transport.gd       # SSE / HTTP server transport
         │   ├── mcp_protocol_handler.gd    # Both protocol eras: handshake, stateless requests, MRTR, tasks
         │   ├── mcp_request_context.gd     # One Streamable HTTP request: headers, response stream, status

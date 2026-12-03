@@ -38,6 +38,8 @@ res://
 │   ├── skills_test.mjs              # Checks skills: digests, dynamic skills, directories, legacy reads
 │   ├── mcp_app_test.mjs             # Checks the MCP App demo and the bearer token
 │   ├── csharp/compile_check.sh      # Compiles the C# examples against GodotSharp (needs dotnet)
+│   ├── webmcp_test.mjs              # Checks the WebMCP JS glue against a mock modelContext
+│   ├── godot/webmcp_bridge_test.gd  # Checks the WebMCP bridge helpers headless
 │   └── aoe_tasks_test.mjs           # Checks task-capable AoE tools in the real game
 ├── bin/                             # Optional repo-local Godot binary (git-ignored)
 └── addons/mcp_server/
@@ -50,6 +52,7 @@ res://
     ├── core/                        # Protocol & Transport Layer
     │   ├── mcp_base_transport.gd    # Abstract transport base
     │   ├── mcp_websocket_transport.gd # WebSocket transport implementation
+    │   ├── mcp_webmcp_bridge.gd     # Web exports: tools for the browser's document.modelContext (WebMCP)
     │   ├── mcp_sse_transport.gd     # HTTP Server-Sent Events (SSE) transport implementation
     │   ├── mcp_protocol_handler.gd  # JSON-RPC requests of both protocol eras, handshake, MRTR
     │   ├── mcp_request_context.gd   # One Streamable HTTP request: headers, response stream, status
@@ -668,6 +671,19 @@ The server supports standard JSON-RPC 2.0 frames:
 | `events/poll` | Request | Events extension: events after a cursor (filtered by arguments). |
 | `events/stream` | Request | Events extension: push stream of events, heartbeats and gap notices. |
 | `notifications/events/list_changed` | Notification | Event types changed (listen streams with `eventsListChanged`). |
+
+---
+
+### Web exports (WebMCP)
+
+In a Web export there is no socket server. When `webmcp` is on (the default) and the browser offers [WebMCP](https://webmachinelearning.github.io/webmcp/) (`document.modelContext`), the registered tools are offered to the browser's agent instead:
+
+- Tools keep their name, title, description, input and output schemas; `readOnlyHint` and `destructiveHint` become WebMCP's `readOnlyHint` and `consequentialHint`.
+- The tool list stays in sync: added, changed and removed tools are (un)registered as they change (removal aborts the registration signal).
+- Calls run on the next frame through the same protocol handler as other transports. Tools with an `outputSchema` return their `structuredContent`; others return the whole tool result so the agent can read error text. Cancelling an execution in the browser rejects it at once.
+- Not available over WebMCP: resources, prompts, skills, events, tasks (task-only tools are left out) and input requests (those tools return an error).
+
+This repository has no web export templates, so the bridge is tested without a browser: [`tests/webmcp_test.mjs`](tests/webmcp_test.mjs) runs the JS glue against a mock `modelContext` that follows the spec, and [`tests/godot/webmcp_bridge_test.gd`](tests/godot/webmcp_bridge_test.gd) checks the GDScript side.
 
 ---
 
