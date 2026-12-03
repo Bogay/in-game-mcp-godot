@@ -1,5 +1,7 @@
 extends MCPTool
 
+const MCPVariant = preload("res://addons/mcp_server/core/mcp_variant.gd")
+
 func get_tool_name() -> String:
     return "inspect_node"
 
@@ -100,44 +102,6 @@ func execute(args: Dictionary) -> Dictionary:
         ]
     }
 
+## Kept for scripts that extend this tool; see core/mcp_variant.gd for the JSON shapes.
 func _serialize_variant(val: Variant) -> Variant:
-    match typeof(val):
-        TYPE_NIL:
-            return null
-        TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING:
-            return val
-        TYPE_VECTOR2, TYPE_VECTOR2I:
-            return [val.x, val.y]
-        TYPE_VECTOR3, TYPE_VECTOR3I:
-            return [val.x, val.y, val.z]
-        TYPE_VECTOR4, TYPE_VECTOR4I:
-            return [val.x, val.y, val.z, val.w]
-        TYPE_COLOR:
-            return { "r": val.r, "g": val.g, "b": val.b, "a": val.a, "hex": val.to_html() }
-        TYPE_RECT2, TYPE_RECT2I:
-            return { "position": [val.position.x, val.position.y], "size": [val.size.x, val.size.y] }
-        TYPE_TRANSFORM2D:
-            return { "x": [val.x.x, val.x.y], "y": [val.y.x, val.y.y], "origin": [val.origin.x, val.origin.y] }
-        TYPE_TRANSFORM3D:
-            return {
-                "basis": [[val.basis.x.x, val.basis.x.y, val.basis.x.z], [val.basis.y.x, val.basis.y.y, val.basis.y.z], [val.basis.z.x, val.basis.z.y, val.basis.z.z]],
-                "origin": [val.origin.x, val.origin.y, val.origin.z]
-            }
-        TYPE_QUATERNION:
-            return [val.x, val.y, val.z, val.w]
-        TYPE_ARRAY:
-            var arr = []
-            for item in val:
-                arr.append(_serialize_variant(item))
-            return arr
-        TYPE_DICTIONARY:
-            var dict = {}
-            for key in val:
-                dict[str(key)] = _serialize_variant(val[key])
-            return dict
-        TYPE_OBJECT:
-            if val == null:
-                return null
-            return { "class": val.get_class(), "id": val.get_instance_id(), "name": val.name if "name" in val else "" }
-        _:
-            return str(val)
+    return MCPVariant.to_json(val)
