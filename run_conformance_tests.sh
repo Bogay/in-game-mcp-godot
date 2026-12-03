@@ -60,6 +60,10 @@ TEST_EXIT_CODE=$?
 echo "Running 2026-07-28 conformance tests..."
 node node_modules/conformance-next/dist/index.js server --url http://127.0.0.1:9090/sse --requirements 2026-07-28
 MODERN_EXIT_CODE=$?
+# Extension scenarios run one at a time; skills scenarios are not part of --requirements.
+for scenario in sep-2640-skills-enumeration sep-2640-skills-manifest sep-2640-skills-directory; do
+    node node_modules/conformance-next/dist/index.js server --url http://127.0.0.1:9090/sse --scenario "$scenario" || MODERN_EXIT_CODE=1
+done
 
 # Run checks for newer spec features the conformance suite does not cover yet
 echo "Running spec feature checks..."
@@ -69,6 +73,10 @@ FEATURE_EXIT_CODE=$?
 echo "Running 2026-07-28 feature checks..."
 node tests/modern_features_test.mjs http://127.0.0.1:9090/sse
 MODERN_FEATURE_EXIT_CODE=$?
+
+echo "Running skills checks..."
+node tests/skills_test.mjs http://127.0.0.1:9090/sse
+SKILLS_EXIT_CODE=$?
 
 echo "Running game tool checks..."
 node tests/game_tools_test.mjs http://127.0.0.1:9090/sse
@@ -84,7 +92,7 @@ echo "Running visual novel input checks..."
 node tests/vn_input_test.mjs http://127.0.0.1:9092/sse
 VN_EXIT_CODE=$?
 
-for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE; do
+for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE; do
     if [ $TEST_EXIT_CODE -eq 0 ]; then
         TEST_EXIT_CODE=$code
     fi
