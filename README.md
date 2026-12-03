@@ -9,6 +9,8 @@ This project is inspired by [InGameMCP](https://github.com/yayapipi/InGameMCP), 
 ## ✨ Features
 
 - **Current MCP Spec, both eras:** Speaks the stateless **`2026-07-28`** protocol (`server/discover`, per-request `_meta`, `subscriptions/listen`, input requests through `InputRequiredResult`, the **tasks extension**, caching hints, `Mcp-*` header checks) and the session-based `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` protocols on the same endpoint. Supports tool titles, behaviour annotations, structured output (`outputSchema` / `structuredContent`) and **tasks** for tool calls that finish on game events. Also server instructions, resource templates with completions, resource subscriptions, log levels and icons.
+- **Game-wide tools:** screenshots, simulated input, pause/speed/frame stepping and engine log capture, ready to register. Allowlisted node properties and methods (`expose_property` / `expose_method`) let a model tweak the game without reaching anything else.
+- **Game events:** the **events extension** (`events/list`, `events/poll`, `events/stream`) delivers game events with filters and resumable cursors; older clients read the same events with the `poll_game_events` tool.
 - **Dual Transport Layers:** Supports standard Server-Sent Events (**SSE** over HTTP) and raw **WebSockets** (configurable in Inspector or via `--mcp-transport`).
 - **Dynamic Tool Registry (`notifications/tools/list_changed`):** Fully supports runtime changes to capabilities. Instantly alerts external clients of tool additions or removals to trigger real-time rediscovery.
 - **MCP Resources System:** Expose live game variables, configuration sheets, or telemetry via [mcp_resource.gd](file:///home/bogay/workspace/in-game-mcp-godot/addons/mcp_server/core/mcp_resource.gd). Automatically triggers `notifications/resources/list_changed` notifications.
@@ -30,6 +32,7 @@ res://
 ├── tests/
 │   ├── spec_features_test.mjs       # Checks newer spec features (run by the script above)
 │   ├── modern_features_test.mjs     # Checks 2026-07-28 features and the bridges between eras
+│   ├── game_tools_test.mjs          # Checks game-wide tools, exposed members and game events
 │   └── aoe_tasks_test.mjs           # Checks task-capable AoE tools in the real game
 ├── bin/                             # Optional repo-local Godot binary (git-ignored)
 └── addons/mcp_server/
@@ -49,6 +52,10 @@ res://
     │   ├── mcp_tool_registry.gd     # Dynamic and static tool manager
     │   ├── mcp_task_store.gd        # In-memory store for MCP tasks (2025-11-25 and the tasks extension)
     │   ├── mcp_error_codes.gd       # MCPErrorCode: named JSON-RPC error codes
+    │   ├── mcp_event_hub.gd         # Game events: types, ring buffers, cursors, push streams
+    │   ├── mcp_exposure.gd          # Allowlist of node properties/methods AI may use
+    │   ├── mcp_log_capture.gd       # Logger that keeps recent engine errors/warnings (Godot 4.5+)
+    │   ├── mcp_variant.gd           # Variant <-> JSON conversion (Vector2 as [x, y], Color ...)
     │   ├── mcp_resource.gd          # Base class interface for static script resources
     │   ├── mcp_resource_registry.gd # Dynamic and static resource manager
     │   └── mcp_command_group.gd     # Base class for custom tool namespaces
@@ -56,7 +63,11 @@ res://
     ├── tools/                       # Pre-packaged observability tools
     │   ├── tool_get_tree.gd         # Depth-clipped scene tree scanner
     │   ├── tool_inspect_node.gd     # Property inspector with variant-to-JSON serialization
-    │   └── tool_get_metrics.gd      # Engine performance and telemetry reporter
+    │   ├── tool_get_metrics.gd      # Engine performance and telemetry reporter
+    │   ├── tool_screenshot.gd       # take_screenshot: downscaled PNG/JPEG of the game frame
+    │   ├── tool_simulate_input.gd   # simulate_input: actions, keys, mouse via Input.parse_input_event
+    │   ├── tool_time_control.gd     # control_time: pause, speed, step frames
+    │   └── tool_get_logs.gd         # get_game_logs: captured errors and warnings, paged
     │
     └── examples/                    # Integration references & Playable demos
         ├── sample_registration.gd   # Standard tool/group/resource registration reference
@@ -482,6 +493,57 @@ func execute(args: Dictionary) -> Dictionary:
 
 On `2026-07-28` Streamable HTTP, a tool parameter can be mirrored into an `Mcp-Param-{Name}` header so proxies can route on it. Add `"x-mcp-header": "Region"` to a string, integer or boolean property that sits directly under `properties`. The server checks that the header matches the argument. Tools with an invalid annotation (bad name, wrong type, duplicate, inside `items` or `anyOf`) are refused at registration with an error, because clients would silently hide them.
 
+### 7. Game-Wide Tools
+
+Ready-made tools in [`addons/mcp_server/tools/`](addons/mcp_server/tools/). Add them as nodes and register them like any `MCPTool`:
+
+| Tool | Script | What it does |
+| :--- | :--- | :--- |
+| `take_screenshot` | `tool_screenshot.gd` | Returns the current frame as an image, scaled to `max_size` (default 512 px). Errors in headless runs. |
+| `simulate_input` | `tool_simulate_input.gd` | Holds an input action, key or mouse button for `duration_ms`, through `Input.parse_input_event`. Only game actions by default (no `ui_*`); restrict with `allowed_actions`, `allow_keys`, `allow_mouse`. |
+| `control_time` | `tool_time_control.gd` | Pauses/resumes the tree, sets `Engine.time_scale` (clamped), or steps a paused game N physics frames. |
+| `get_game_logs` | `tool_get_logs.gd` | Recent engine errors and warnings (prints with `min_level: "info"`), paged with `after_seq`. Needs Godot 4.5+ (`Logger`). |
+| `get_scene_tree`, `inspect_node`, `get_performance_metrics` | | Read-only scene and engine inspection. |
+
+```gdscript
+for script_name in ["tool_screenshot.gd", "tool_simulate_input.gd", "tool_time_control.gd", "tool_get_logs.gd"]:
+    var tool = load("res://addons/mcp_server/tools/" + script_name).new()
+    add_child(tool)
+    MCPServer.register_tool(tool)
+```
+
+Register `simulate_input` after your InputMap actions exist: its schema lists them. `MCPServer` keeps running while the tree is paused (its `process_mode` is `ALWAYS`), so a paused game can always be resumed.
+
+#### Exposed members
+
+Let a model read and change chosen values without giving it the whole scene:
+
+```gdscript
+MCPServer.expose_property($Player, "speed")                 # read and write
+MCPServer.expose_property($Player, "health", false)         # read only
+MCPServer.expose_method($Spawner, "spawn_wave", "Starts the next enemy wave.")
+```
+
+The first call registers `list_exposed` (paths, values, types, method arguments), `set_exposed_property` and `call_exposed_method`. Values are converted with the property's or argument's declared type (`[x, y]` for `Vector2`, `"#rrggbb"` for `Color`), wrong types are refused, and changes happen on the next frame. Anything not exposed is refused. Freed nodes drop out on their own; `unexpose_node(node)` removes one early.
+
+#### Game events
+
+Declare event types, then emit occurrences from your game signals. Keep payloads small (ids, types, positions); clients fetch details with tools.
+
+```gdscript
+MCPServer.register_event("aoe.unit_trained", "A unit finished training.",
+    { "type": "object", "properties": { "owner": { "type": "integer" }, "unit_id": { "type": "integer" } } },
+    { "type": "object", "properties": { "owner": { "type": "integer" } } })   # subscription arguments
+MCPServer.register_event_poll_tool()   # poll_game_events for clients without the extension
+training_finished.connect(func(building, unit_type, unit):
+    MCPServer.emit_event("aoe.unit_trained", { "owner": building.owner_id, "unit_id": unit.unit_id }))
+```
+
+- `2026-07-28` clients use the `io.modelcontextprotocol/events` extension: `events/list`, `events/poll` (cursor-based, `nextPollMs` 1 s) and `events/stream` (push on the response stream, with `notifications/events/active`, `.../event` and heartbeats). Webhook delivery (`events/subscribe`) is not offered (`-32026`).
+- A subscription argument that is also a payload field filters on it (`{ "owner": 1 }`); pass `filter = func(arguments, data) -> bool` to `register_event()` for other rules.
+- The last 256 occurrences per type are kept, so clients can resume from their cursor. A cursor from before a restart, or older than the buffer, reports `truncated: true`.
+- `register_event` / `unregister_event` send `notifications/events/list_changed` to listen streams that asked for `eventsListChanged`. Unregistering ends push streams of that type.
+
 ### Error codes
 
 Use the names in [`MCPErrorCode`](addons/mcp_server/core/mcp_error_codes.gd) (also `MCPServer.ErrorCode`) instead of numbers:
@@ -497,6 +559,9 @@ Use the names in [`MCPErrorCode`](addons/mcp_server/core/mcp_error_codes.gd) (al
 | `HEADER_MISMATCH` | -32020 | `2026-07-28`: `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` or `Mcp-Param-*` header missing or different from the body (HTTP 400). |
 | `MISSING_REQUIRED_CLIENT_CAPABILITY` | -32021 | `2026-07-28`: the call needs a capability or extension the client did not declare; `data.requiredCapabilities` names it (HTTP 400). |
 | `UNSUPPORTED_PROTOCOL_VERSION` | -32022 | `2026-07-28`: unknown protocol version; `data.supported` lists ours (HTTP 400). |
+| `NOT_FOUND` | -32023 | Events: unknown event type (`data.kind = "event"`). |
+| `RESOURCE_EXHAUSTED` | -32025 | Events: too many push streams (`data.limit = "streams"`). |
+| `UNSUPPORTED` | -32026 | Events: webhook delivery requested (`data.feature = "deliveryMode"`). |
 | `SERVER_NOT_INITIALIZED` | -32000 | Request before the initialize handshake. |
 | `CONNECTION_CLOSED` | -32000 | A server request ended because the session closed. |
 | `REQUEST_TIMEOUT` | -32001 | A server request got no answer in time. |
@@ -555,6 +620,10 @@ The server supports standard JSON-RPC 2.0 frames:
 | `tasks/cancel` | Request | Cancels a running task. |
 | `notifications/tasks/status` | Notification | `2025-11-25`: sent when a task's status or message changes. |
 | `notifications/tasks` | Notification | `2026-07-28` extension: the same, on listen streams that asked for the task. |
+| `events/list` | Request | Events extension: event types with input and payload schemas. |
+| `events/poll` | Request | Events extension: events after a cursor (filtered by arguments). |
+| `events/stream` | Request | Events extension: push stream of events, heartbeats and gap notices. |
+| `notifications/events/list_changed` | Notification | Event types changed (listen streams with `eventsListChanged`). |
 
 ---
 
@@ -566,7 +635,7 @@ Ensure that all tools adhere strictly to the JSON Schema specification using the
 ./run_conformance_tests.sh
 ```
 
-The script will launch Godot in headless mode, trigger `conformance_mode` to load mockup entities, and execute the official `@modelcontextprotocol/conformance` test suite. It runs it twice: the stable release for the session-based protocols, and the pre-release (installed as `conformance-next`) with `--requirements 2026-07-28`, which also covers input requests and the tasks extension. [`tests/modern_features_test.mjs`](tests/modern_features_test.mjs) adds checks for listen streams, logs and progress on response streams, cancellation, signed state and the bridge that lets older clients answer input requests. It then runs [`tests/spec_features_test.mjs`](tests/spec_features_test.mjs), which checks version negotiation, tool annotations, structured output, batching, the HTTP session lifecycle and tasks with the official SDK client. Finally it starts the AoE demo on port 9091 and runs [`tests/aoe_tasks_test.mjs`](tests/aoe_tasks_test.mjs) against the real game simulation.
+The script will launch Godot in headless mode, trigger `conformance_mode` to load mockup entities, and execute the official `@modelcontextprotocol/conformance` test suite. It runs it twice: the stable release for the session-based protocols, and the pre-release (installed as `conformance-next`) with `--requirements 2026-07-28`, which also covers input requests and the tasks extension. [`tests/modern_features_test.mjs`](tests/modern_features_test.mjs) adds checks for listen streams, logs and progress on response streams, cancellation, signed state and the bridge that lets older clients answer input requests. [`tests/game_tools_test.mjs`](tests/game_tools_test.mjs) checks the game-wide tools, exposed members and the events extension. It then runs [`tests/spec_features_test.mjs`](tests/spec_features_test.mjs), which checks version negotiation, tool annotations, structured output, batching, the HTTP session lifecycle and tasks with the official SDK client. Finally it starts the AoE demo on port 9091 and runs [`tests/aoe_tasks_test.mjs`](tests/aoe_tasks_test.mjs) against the real game simulation.
 
 The script looks for Godot in this order:
 

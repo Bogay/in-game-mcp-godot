@@ -121,6 +121,14 @@ The server utilizes a decoupled architecture routing requests to specialized reg
   * `x-mcp-header` only on string, integer or boolean properties directly under `properties`; the registry refuses other tools.
   * Use the named codes `HEADER_MISMATCH`, `MISSING_REQUIRED_CLIENT_CAPABILITY` and `UNSUPPORTED_PROTOCOL_VERSION` (`MCPErrorCode`) for 2026-07-28 errors.
 
+### I. Game-Wide Tools, Exposed Members and Events
+* **Constraint:** Tools that act on the whole game (input, time, node access) can break any scene, and events can flood a client.
+* **Standard:**
+  * Never add a tool that sets arbitrary properties or calls arbitrary methods. Use `MCPServer.expose_property` / `expose_method` for the members a scene allows.
+  * Convert JSON values with `core/mcp_variant.gd` (`to_json`, `from_json` by declared type). Refuse what does not convert.
+  * Emit events from the game-event signals (VISUAL_GUIDELINES §2.2), not from tool code. Keep payloads to ids, types, owners and positions; tools give the details.
+  * Unregister a scene's event types and tools in `_exit_tree`.
+
 ---
 
 ## 5. Directory & File Structure
@@ -133,6 +141,8 @@ res://
 ├── tests/
 │   ├── spec_features_test.mjs       # SDK-client checks for newer spec features (run by the script above)
 │   ├── modern_features_test.mjs     # 2026-07-28 checks and the bridges between protocol eras
+│   ├── game_tools_test.mjs          # Game-wide tools, exposed members and the events extension
+│   ├── lib/mcp_http.mjs             # Raw 2026-07-28 HTTP helpers shared by the tests
 │   └── aoe_tasks_test.mjs           # Task checks against the running AoE demo (port 9091)
 ├── bin/                             # Optional repo-local Godot binary (git-ignored, tried first by the test runner)
 └── addons/
@@ -153,6 +163,10 @@ res://
         │   ├── mcp_tool_registry.gd       # Handles static/dynamic tool registry
         │   ├── mcp_task_store.gd          # In-memory MCP task store (2025-11-25 tasks and the tasks extension)
         │   ├── mcp_error_codes.gd         # MCPErrorCode: named JSON-RPC error codes
+        │   ├── mcp_event_hub.gd           # Events extension: event types, ring buffers, cursors, push streams
+        │   ├── mcp_exposure.gd            # Allowlisted node properties/methods (expose_property / expose_method)
+        │   ├── mcp_log_capture.gd         # Logger keeping recent engine errors/warnings (Godot 4.5+)
+        │   ├── mcp_variant.gd             # Variant <-> JSON conversion shared by tools
         │   ├── mcp_resource.gd            # Base class interface for static script resources
         │   ├── mcp_resource_registry.gd   # Handles static/dynamic resource registry
         │   └── mcp_command_group.gd       # Base descriptor class for custom groups
@@ -160,7 +174,11 @@ res://
         ├── tools/                   # Pre-packaged observability tools
         │   ├── tool_get_tree.gd     # Highly scoped scene structural investigator
         │   ├── tool_inspect_node.gd # Safe runtime node variant property scanner
-        │   └── tool_get_metrics.gd  # Client status performance/telemetry reporter
+        │   ├── tool_get_metrics.gd  # Client status performance/telemetry reporter
+        │   ├── tool_screenshot.gd   # Downscaled image of the current frame
+        │   ├── tool_simulate_input.gd # Actions, keys and mouse through Input.parse_input_event
+        │   ├── tool_time_control.gd # Pause, time scale, frame stepping
+        │   └── tool_get_logs.gd     # Captured engine errors and warnings
         │
         └── examples/                # Demo configurations & scenes
             ├── VISUAL_GUIDELINES.md       # How demos build visuals, motion and effects
@@ -295,4 +313,11 @@ func send_log_message(level: String, data: Variant, logger: String = "", args: D
 func send_progress(progress_token: Variant, progress: float, total: float, message: String = "") -> void
 func is_request_active(args: Dictionary) -> bool
 func protocol_error(code: int, message: String, data: Variant = null) -> Dictionary
+
+# Allowlisted node access and game events
+func expose_property(node: Node, property: String, writable: bool = true) -> void
+func expose_method(node: Node, method: String, description: String = "") -> void
+func register_event(event_name: String, description: String, payload_schema: Dictionary, input_schema: Dictionary = {}, filter: Callable = Callable()) -> void
+func emit_event(event_name: String, data: Dictionary, event_id: String = "") -> void
+func register_event_poll_tool() -> void
 ```
