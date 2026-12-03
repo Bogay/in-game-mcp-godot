@@ -8,7 +8,7 @@ This project is inspired by [InGameMCP](https://github.com/yayapipi/InGameMCP), 
 
 ## ✨ Features
 
-- **Current MCP Spec:** Negotiates protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` per session. Supports tool titles, behaviour annotations, structured output (`outputSchema` / `structuredContent`) and experimental **tasks** for tool calls that finish on game events.
+- **Current MCP Spec:** Negotiates protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` per session. Supports tool titles, behaviour annotations, structured output (`outputSchema` / `structuredContent`) and experimental **tasks** for tool calls that finish on game events. Also server instructions, resource templates with completions, real resource subscriptions, per-session log levels and icons.
 - **Dual Transport Layers:** Supports standard Server-Sent Events (**SSE** over HTTP) and raw **WebSockets** (configurable in Inspector or via `--mcp-transport`).
 - **Dynamic Tool Registry (`notifications/tools/list_changed`):** Fully supports runtime changes to capabilities. Instantly alerts external clients of tool additions or removals to trigger real-time rediscovery.
 - **MCP Resources System:** Expose live game variables, configuration sheets, or telemetry via [mcp_resource.gd](file:///home/bogay/workspace/in-game-mcp-godot/addons/mcp_server/core/mcp_resource.gd). Automatically triggers `notifications/resources/list_changed` notifications.
@@ -46,6 +46,7 @@ res://
     │   ├── mcp_tool.gd              # Base class interface for static script tools
     │   ├── mcp_tool_registry.gd     # Dynamic and static tool manager
     │   ├── mcp_task_store.gd        # In-memory store for MCP tasks (2025-11-25)
+    │   ├── mcp_error_codes.gd       # MCPErrorCode: named JSON-RPC error codes
     │   ├── mcp_resource.gd          # Base class interface for static script resources
     │   ├── mcp_resource_registry.gd # Dynamic and static resource manager
     │   └── mcp_command_group.gd     # Base class for custom tool namespaces
@@ -105,7 +106,7 @@ A turn-based deckbuilder ("Lantern Duel") with three fights. The tool list follo
 A short mystery ("The Dark Lamp at Gull Point") where the AI acts as a co-writer.
 - **Manual controls:** Click choices to read the story. Choices that point at unwritten scenes show as "not written yet".
 - **AI hooks:** Read and play the story (`vn_get_current`, `vn_choose`, `vn_jump`), list nodes with pagination (`vn_list_nodes`, which also returns `missing_targets`), and write new content (`vn_write_node`, `vn_add_choice`, `vn_add_character`). Seed nodes cannot be overwritten.
-- **Resources:** Each story node is a resource (`vn://node/<id>`), so writing a node sends `notifications/resources/list_changed`. Also `vn://characters` and `vn://writing-guide`. The story is capped at 60 nodes to protect the context window.
+- **Resources:** Story nodes are read through the resource template `vn://node/{id}` (node ids complete via `completion/complete`), and clients subscribed to a node get `notifications/resources/updated` when it is rewritten or gains a choice. Also `vn://characters` and `vn://writing-guide`. The story is capped at 60 nodes to protect the context window.
 
 ### Optional: MoldGodot visuals
 
@@ -385,9 +386,70 @@ MCPServer.register_dynamic_resource(
     "text/plain",
     "Provides current real-time frames per second.",
     func() -> String:
-        return str(Engine.get_frames_per_second())
+        return str(Engine.get_frames_per_second()),
+    { "title": "FPS", "icons": [MCPServer.make_icon(my_texture.get_image())] }  # optional
 )
 ```
+
+#### Resource templates
+
+One template covers many resources, such as every story node or every unit. Clients find it with `resources/templates/list`, read concrete URIs, and can autocomplete variables with `completion/complete`. Only simple `{name}` variables are supported (RFC 6570 level 1); a variable never spans a `/`.
+
+```gdscript
+MCPServer.register_resource_template(
+    "game://unit/{id}",
+    "Unit",
+    "application/json",
+    "One unit's state.",
+    func(params: Dictionary) -> String:
+        return JSON.stringify(units[int(params.id)].to_dict()),
+    # Completions: an Array of values (filtered by prefix) or a Callable(prefix) -> Array
+    { "id": func(prefix: String) -> Array:
+        return units.keys().map(str).filter(func(k): return k.begins_with(prefix)) }
+)
+```
+
+#### Subscriptions
+
+Clients can `resources/subscribe` to any registered or template URI. Call `notify_resource_updated()` whenever the data behind a resource changes; it is safe to call every frame because updates are rate-limited (250 ms per URI and session) and the last change is always delivered:
+
+```gdscript
+func _on_deck_changed() -> void:
+    MCPServer.notify_resource_updated("cards://deck")
+```
+
+### 6. Server Instructions, Logging and Client Requests
+
+```gdscript
+# Shown to the model at initialize: say which tool to call first, what ids mean...
+MCPServer.instructions = "Call get_state first. Player 0 is the human."
+
+# Goes only to clients whose logging/setLevel allows "warning"
+MCPServer.send_log_message("warning", "Low on gold", "economy")
+
+# Ask the client (elicitation, sampling). Times out after 30 s instead of waiting forever.
+var response = await MCPServer.send_client_request(session_id, "elicitation/create", params, 30.0)
+if response.has("error") and response.error.code == MCPErrorCode.REQUEST_TIMEOUT:
+    pass  # the client never answered; it was sent notifications/cancelled
+```
+
+Only the session that was asked can answer a server request; replies from other sessions are ignored.
+
+### Error codes
+
+Use the names in [`MCPErrorCode`](addons/mcp_server/core/mcp_error_codes.gd) (also `MCPServer.ErrorCode`) instead of numbers:
+
+| Constant | Code | When |
+| :--- | :--- | :--- |
+| `PARSE_ERROR` | -32700 | Invalid JSON. |
+| `INVALID_REQUEST` | -32600 | Not a JSON-RPC request, or a batch on a 2025-06-18+ session. |
+| `METHOD_NOT_FOUND` | -32601 | Unknown method, or a task request a tool does not allow. |
+| `INVALID_PARAMS` | -32602 | Bad parameters, unknown tool or task, invalid cursor. |
+| `INTERNAL_ERROR` | -32603 | Unexpected server failure. |
+| `RESOURCE_NOT_FOUND` | -32002 | Unknown resource URI (read or subscribe). |
+| `SERVER_NOT_INITIALIZED` | -32000 | Request before the initialize handshake. |
+| `CONNECTION_CLOSED` | -32000 | A server request ended because the session closed. |
+| `REQUEST_TIMEOUT` | -32001 | A server request got no answer in time. |
 
 ---
 
@@ -412,15 +474,17 @@ The server supports standard JSON-RPC 2.0 frames:
 | `initialize` | Request | Setup handshake, exchange capabilities and protocol versions. |
 | `notifications/initialized` | Notification | Inform server that connection is established. |
 | `ping` | Request | Keep-alive check. |
-| `logging/setLevel` | Request | Sets logger severity filters. |
-| `completion/complete` | Request | Requests input autocompletion. |
+| `logging/setLevel` | Request | Sets the minimum log level for this session. |
+| `completion/complete` | Request | Completes resource template variables (prompt completions only in conformance mode). |
 | `tools/list` | Request | Discovers all available tools and parameters schemas. |
 | `tools/call` | Request | Executes a tool using arguments and yields back contents. |
 | `notifications/tools/list_changed` | Notification | Broadcasted from server when a tool is added/removed. |
 | `resources/list` | Request | Lists all registered observational resources. |
 | `resources/read` | Request | Retrieves the contents of a specific resource. |
-| `resources/subscribe` | Request | Establishes a subscription to a resource. |
+| `resources/templates/list` | Request | Lists resource templates (`vn://node/{id}`). |
+| `resources/subscribe` | Request | Subscribes this session to a resource URI. |
 | `resources/unsubscribe` | Request | Removes a subscription to a resource. |
+| `notifications/resources/updated` | Notification | Sent to subscribers when `notify_resource_updated()` is called. |
 | `notifications/resources/list_changed` | Notification | Broadcasted from server when a resource is added/removed. |
 | `prompts/list` | Request | Lists mock validation prompts (in conformance mode). |
 | `prompts/get` | Request | Fetches a specific mock prompt (in conformance mode). |

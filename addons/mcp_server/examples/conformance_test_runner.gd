@@ -12,6 +12,7 @@ func _ready() -> void:
     # 3. Fixtures for tests/spec_features_test.mjs (2025-06-18+ features)
     _register_spec_feature_tools()
     _register_task_tools()
+    _register_protocol_fixtures()
     
     print("[Conformance Runner] Ready. Waiting for conformance tests to connect on port %d..." % MCPServer.port)
 
@@ -57,6 +58,70 @@ func _register_spec_feature_tools() -> void:
     add_child(group)
     group.add_child(DuckAnnotatedTool.new())
     MCPServer.register_command_group(group)
+
+var _counter := 0
+
+func _register_protocol_fixtures() -> void:
+    MCPServer.instructions = "Conformance runner: test fixtures only."
+    
+    # Resource template with completions for {name}
+    MCPServer.register_resource_template(
+        "fixture://item/{name}",
+        "Fixture item",
+        "text/plain",
+        "Echoes the item name.",
+        func(params: Dictionary) -> String:
+            return "item:" + str(params["name"]),
+        { "name": ["apple", "apricot", "banana"] }
+    )
+    
+    # A resource that changes when test_bump_counter runs (subscriptions)
+    MCPServer.register_dynamic_resource(
+        "fixture://counter",
+        "Counter",
+        "text/plain",
+        "A number that test_bump_counter increases.",
+        func() -> String:
+            return str(_counter),
+        { "title": "Fixture Counter", "icons": [MCPServer.make_icon(Image.create(8, 8, false, Image.FORMAT_RGBA8), 16)] }
+    )
+    MCPServer.register_function(
+        "test_bump_counter",
+        "Increases fixture://counter `times` times in one go (updates are rate-limited).",
+        { "type": "object", "properties": { "times": { "type": "integer", "default": 1 } } },
+        func(args: Dictionary) -> Dictionary:
+            for i in int(args.get("times", 1)):
+                _counter += 1
+                MCPServer.notify_resource_updated("fixture://counter")
+            return { "content": [{ "type": "text", "text": str(_counter) }] },
+        {},
+        { "icons": [MCPServer.make_icon(Image.create(8, 8, false, Image.FORMAT_RGBA8))] }
+    )
+    
+    # One log message per level: debug, info, error
+    MCPServer.register_function(
+        "test_log_levels",
+        "Sends debug, info and error log messages.",
+        {},
+        func(_args: Dictionary) -> Dictionary:
+            for level in ["debug", "info", "error"]:
+                MCPServer.send_log_message(level, "level " + level, "fixture")
+            return { "content": [{ "type": "text", "text": "logged" }] }
+    )
+    
+    # Asks the calling client a question and reports what came back (or the timeout)
+    MCPServer.register_function(
+        "test_ask_client",
+        "Sends elicitation/create with a short timeout and returns the raw response.",
+        { "type": "object", "properties": { "timeout": { "type": "number", "default": 1.0 } } },
+        func(args: Dictionary) -> Dictionary:
+            var session_id = args["_meta"]["session_id"]
+            var response = await MCPServer.send_client_request(session_id, "elicitation/create", {
+                "message": "Pick one",
+                "requestedSchema": { "type": "object", "properties": { "ok": { "type": "boolean" } } }
+            }, float(args.get("timeout", 1.0)))
+            return { "content": [{ "type": "text", "text": JSON.stringify(response) }] }
+    )
 
 ## How many task loops saw their task stop being active (game-side cleanup ran).
 var _task_cleanups := 0

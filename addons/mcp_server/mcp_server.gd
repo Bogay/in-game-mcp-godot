@@ -15,6 +15,13 @@ signal resources_changed()
 @export var auto_start: bool = true
 ## In Web exports, expose tools via WebMCP (document.modelContext) instead of a network transport.
 @export var webmcp: bool = true
+## Sent to clients in the initialize result. Tell the model how to use your tools
+## (e.g. "Call get_state first"). Scenes may change it; clients read it when they connect.
+@export_multiline var instructions: String = "":
+    set(val):
+        instructions = val
+        if protocol_handler:
+            protocol_handler.instructions = val
 @export var conformance_mode: bool = false:
     set(val):
         conformance_mode = val
@@ -28,6 +35,8 @@ const MCPProtocolHandlerClass = preload("res://addons/mcp_server/core/mcp_protoc
 const MCPWebSocketTransportClass = preload("res://addons/mcp_server/core/mcp_websocket_transport.gd")
 const MCPSSETransportClass = preload("res://addons/mcp_server/core/mcp_sse_transport.gd")
 const MCPWebMCPBridgeClass = preload("res://addons/mcp_server/core/mcp_webmcp_bridge.gd")
+## JSON-RPC error codes, also reachable as MCPServer.ErrorCode.REQUEST_TIMEOUT etc.
+const ErrorCode = preload("res://addons/mcp_server/core/mcp_error_codes.gd")
 
 ## Core Sub-components
 var tool_registry = MCPToolRegistryClass.new()
@@ -55,6 +64,7 @@ var connected_peers: Array:
 func _ready() -> void:
     _load_config()
     protocol_handler.conformance_mode = conformance_mode
+    protocol_handler.instructions = instructions
     
     # 1. Wire internal component signals up to the Autoload's public signals
     tool_registry.tools_changed.connect(func(): tools_changed.emit())
@@ -130,6 +140,7 @@ func _process(_delta: float) -> void:
     if active_transport:
         active_transport.poll()
     var now = Time.get_ticks_msec()
+    _flush_resource_updates(now)
     if now >= _next_task_sweep_ms:
         _next_task_sweep_ms = now + TASK_SWEEP_INTERVAL_MS
         protocol_handler.task_store.sweep(
@@ -262,9 +273,62 @@ func unregister_resource(resource: Object) -> void:
 func unregister_resource_uri(uri: String) -> void:
     resource_registry.unregister_uri(uri)
 
-## Registers a resource dynamically using an inline read callback lambda
-func register_dynamic_resource(uri: String, name: String, mime_type: String, desc: String, read_callback: Callable) -> void:
-    resource_registry.register_dynamic_resource(uri, name, mime_type, desc, read_callback)
+## Registers a resource dynamically using an inline read callback lambda.
+## options: optional "title" (String) and "icons" (Array, see make_icon()).
+func register_dynamic_resource(uri: String, name: String, mime_type: String, desc: String, read_callback: Callable, options: Dictionary = {}) -> void:
+    resource_registry.register_dynamic_resource(uri, name, mime_type, desc, read_callback, options)
+
+## Builds an icon entry (PNG data URI) from an Image, scaled to size x size.
+## Use it for the "icons" option of tools and resources.
+func make_icon(image: Image, size: int = 48) -> Dictionary:
+    var copy := image.duplicate() as Image
+    if copy.is_compressed():
+        copy.decompress()
+    copy.resize(size, size, Image.INTERPOLATE_BILINEAR)
+    var png := copy.save_png_to_buffer()
+    return {
+        "src": "data:image/png;base64," + Marshalls.raw_to_base64(png),
+        "mimeType": "image/png",
+        "sizes": ["%dx%d" % [size, size]]
+    }
+
+## Registers a parameterized resource such as "vn://node/{id}".
+## read_callback(params: Dictionary) gets the URI variables. completions maps a variable
+## name to an Array of values or a Callable(prefix: String) -> Array (for completion/complete).
+func register_resource_template(uri_template: String, name: String, mime_type: String, desc: String, read_callback: Callable, completions: Dictionary = {}) -> void:
+    resource_registry.register_resource_template(uri_template, name, mime_type, desc, read_callback, completions)
+
+func unregister_resource_template(uri_template: String) -> void:
+    resource_registry.unregister_resource_template(uri_template)
+
+## Minimum time between two notifications/resources/updated for the same URI and session.
+const RESOURCE_UPDATE_INTERVAL_MS := 250
+var _last_update_ms: Dictionary = {}     # "session|uri" -> ticks
+var _pending_updates: Dictionary = {}    # "session|uri" -> [session_id, uri]
+
+## Tells subscribed clients that a resource changed (notifications/resources/updated).
+## Safe to call every frame: updates are rate-limited per URI and session, and the
+## last change is always delivered.
+func notify_resource_updated(uri: String) -> void:
+    for session_id in protocol_handler.subscribers(uri):
+        _pending_updates[session_id + "|" + uri] = [session_id, uri]
+    _flush_resource_updates(Time.get_ticks_msec())
+
+func _flush_resource_updates(now: int) -> void:
+    if _pending_updates.is_empty() or active_transport == null:
+        return
+    for key in _pending_updates.keys():
+        if now - _last_update_ms.get(key, -RESOURCE_UPDATE_INTERVAL_MS) < RESOURCE_UPDATE_INTERVAL_MS:
+            continue
+        var pair = _pending_updates[key]
+        _pending_updates.erase(key)
+        _last_update_ms[key] = now
+        if protocol_handler.subscriptions.get(pair[0], {}).has(pair[1]):
+            active_transport.send_to_client(pair[0], {
+                "jsonrpc": "2.0",
+                "method": "notifications/resources/updated",
+                "params": { "uri": pair[1] }
+            })
 
 func _broadcast(message: Dictionary) -> void:
     if active_transport:
@@ -272,7 +336,8 @@ func _broadcast(message: Dictionary) -> void:
 
 # --- Conformance and Utility APIs ---
 
-## Sends a log message notification to all connected clients
+## Sends a log message notification to every initialized client whose
+## logging/setLevel allows this level ("debug" ... "emergency").
 func send_log_message(level: String, data: Variant, logger: String = "") -> void:
     var params = {
         "level": level,
@@ -285,7 +350,11 @@ func send_log_message(level: String, data: Variant, logger: String = "") -> void
         "method": "notifications/message",
         "params": params
     }
-    _broadcast(msg)
+    if active_transport == null:
+        return
+    for session_id in protocol_handler.initialized_sessions():
+        if protocol_handler.should_log(session_id, level):
+            active_transport.send_to_client(session_id, msg)
 
 ## Sends a progress notification to all connected clients
 func send_progress(progress_token: Variant, progress: float, total: float) -> void:
@@ -300,7 +369,9 @@ func send_progress(progress_token: Variant, progress: float, total: float) -> vo
     }
     _broadcast(msg)
 
-## Sends a request message to a client session and awaits the response
-func send_client_request(session_id: String, method: String, params: Dictionary) -> Dictionary:
-    var result = await protocol_handler.send_request(session_id, method, params)
+## Sends a request message to a client session and awaits the response.
+## On timeout the result has an "error" with code ErrorCode.REQUEST_TIMEOUT and the
+## client is told to cancel; if the session ends first, ErrorCode.CONNECTION_CLOSED.
+func send_client_request(session_id: String, method: String, params: Dictionary, timeout_sec: float = 60.0) -> Dictionary:
+    var result = await protocol_handler.send_request(session_id, method, params, timeout_sec)
     return result

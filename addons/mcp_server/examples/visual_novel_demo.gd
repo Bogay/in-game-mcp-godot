@@ -2,9 +2,10 @@ extends Control
 
 # Visual novel ("The Dark Lamp at Gull Point") where the AI is a co-writer.
 # The story is a graph of nodes. A human reads and picks choices; the AI can
-# read the story, play it, and write new nodes at runtime. Every story node is
-# also an MCP resource (vn://node/<id>), so writing a node sends
-# notifications/resources/list_changed and the client sees the new page.
+# read the story, play it, and write new nodes at runtime. Story nodes are read
+# through the resource template vn://node/{id} (ids complete via
+# completion/complete); writing a node sends notifications/resources/updated
+# to clients subscribed to that node.
 # The seed story leaves some choices pointing at unwritten nodes on purpose.
 
 # Optional MoldGodot visuals; plain visuals are used when Mold is not installed.
@@ -29,7 +30,9 @@ const MAX_CHOICES = 4
 const MAX_TEXT_LENGTH = 400
 const MAX_PAGE_SIZE = 20
 const NODE_URI_PREFIX = "vn://node/"
+const NODE_URI_TEMPLATE = "vn://node/{id}"
 const CHARACTERS_URI = "vn://characters"
+const INSTRUCTIONS = "You co-write a visual novel. Call vn_get_current to see where the reader is, vn_list_nodes to find missing_targets, and read vn://writing-guide before vn_write_node. Read any node as vn://node/<id>."
 const GUIDE_URI = "vn://writing-guide"
 const TOOL_NAMES = ["vn_get_current", "vn_choose", "vn_list_nodes", "vn_write_node", "vn_add_choice", "vn_add_character", "vn_jump"]
 
@@ -106,8 +109,9 @@ func _exit_tree() -> void:
         MCPServer.unregister_tool_name(tool_name)
     MCPServer.unregister_resource_uri(CHARACTERS_URI)
     MCPServer.unregister_resource_uri(GUIDE_URI)
-    for node_id in nodes:
-        MCPServer.unregister_resource_uri(NODE_URI_PREFIX + node_id)
+    MCPServer.unregister_resource_template(NODE_URI_TEMPLATE)
+    if MCPServer.instructions == INSTRUCTIONS:
+        MCPServer.instructions = ""
 
 func _load_seed_story() -> void:
     _add_seed("start", "narrator", "The lamp at Gull Point has gone dark for the first time in forty years. Mira climbs the spiral stairs with the storm at her back.", [
@@ -219,14 +223,16 @@ func _missing_targets() -> Array:
                 missing.append(choice["next"])
     return missing
 
-func _register_node_resource(node_id: String) -> void:
-    MCPServer.register_dynamic_resource(
-        NODE_URI_PREFIX + node_id,
-        "Story node: %s" % node_id,
+func _register_node_template() -> void:
+    MCPServer.register_resource_template(
+        NODE_URI_TEMPLATE,
+        "Story node",
         "application/json",
-        "One scene of the story: speaker, text and choices.",
-        func() -> String:
-            return JSON.stringify(_node_view(node_id), "  ")
+        "One scene of the story: speaker, text and choices. Ids come from vn_list_nodes.",
+        func(params: Dictionary) -> String:
+            return JSON.stringify(_node_view(str(params["id"])), "  "),
+        { "id": func(prefix: String) -> Array:
+            return nodes.keys().filter(func(k): return k.begins_with(prefix)) }
     )
 
 func _node_view(node_id: String) -> Dictionary:
@@ -303,7 +309,7 @@ func _register_mcp_capabilities() -> void:
     )
     MCPServer.register_function(
         "vn_write_node",
-        "Writes a new story node, or rewrites one the AI wrote before. Seed nodes cannot be overwritten. Read vn://writing-guide first. The node becomes the resource vn://node/<id>.",
+        "Writes a new story node, or rewrites one the AI wrote before. Seed nodes cannot be overwritten. Read vn://writing-guide first. Read the node back as vn://node/<id>.",
         {
             "type": "object",
             "properties": {
@@ -410,8 +416,8 @@ func _register_mcp_capabilities() -> void:
         func() -> String:
             return JSON.stringify(characters, "  ")
     )
-    for node_id in nodes:
-        _register_node_resource(node_id)
+    _register_node_template()
+    MCPServer.instructions = INSTRUCTIONS
 
 # --- Tool Callback Handlers ---
 func _on_get_current(_args: Dictionary) -> Dictionary:
@@ -480,9 +486,8 @@ func _on_write_node(args: Dictionary) -> Dictionary:
 
     nodes[node_id] = { "speaker": speaker, "text": text, "choices": choices, "author": "ai" }
     node_written.emit(node_id, existing.is_empty())
-    if existing.is_empty():
-        # A new resource: the client gets notifications/resources/list_changed.
-        call_deferred("_register_node_resource", node_id)
+    # Clients subscribed to this node get notifications/resources/updated.
+    MCPServer.notify_resource_updated(NODE_URI_PREFIX + node_id)
     _log_message("Story: AI %s node '%s'." % ["wrote" if existing.is_empty() else "rewrote", node_id])
     call_deferred("_refresh_ui")
 
@@ -507,6 +512,7 @@ func _on_add_choice(args: Dictionary) -> Dictionary:
         return _error(error)
     choices.append(_clean_choice(args))
     choice_added.emit(node_id, choices.size() - 1)
+    MCPServer.notify_resource_updated(NODE_URI_PREFIX + node_id)
     _log_message("Story: AI added choice '%s' to '%s'." % [args["text"], node_id])
     call_deferred("_refresh_ui")
     return _ok(_node_view(node_id))
@@ -522,6 +528,7 @@ func _on_add_character(args: Dictionary) -> Dictionary:
         return _error("color must be a hex color like #a0d070.")
     characters[char_id] = { "name": str(args.get("name", char_id)), "color": color }
     character_added.emit(char_id)
+    MCPServer.notify_resource_updated(CHARACTERS_URI)
     _log_message("Story: AI added character '%s'." % char_id)
     return _ok(characters[char_id])
 

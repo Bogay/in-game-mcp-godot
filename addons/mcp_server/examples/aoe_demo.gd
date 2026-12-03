@@ -152,10 +152,15 @@ func _ready() -> void:
 	
 	# 8. Register MCP RTS tools
 	_register_rts_mcp_tools()
+	MCPServer.instructions = INSTRUCTIONS
 	
 	_log_message("System: RTS Game initialized. Port 9090 is active.")
 
+const INSTRUCTIONS = "You control player 1 (or 2) in a real-time strategy game; player 0 is the human. Call aoe_get_game_state first for unit, building and resource ids. Call aoe_command_units and aoe_spawn_unit as tasks to learn when units arrive or finish training."
+
 func _exit_tree() -> void:
+	if MCPServer.instructions == INSTRUCTIONS:
+		MCPServer.instructions = ""
 	# Clean up registered tools when leaving the scene
 	MCPServer.unregister_tool_name("aoe_get_game_state")
 	MCPServer.unregister_tool_name("aoe_command_units")
@@ -1233,7 +1238,8 @@ func _register_rts_mcp_tools() -> void:
 		{
 			"title": "Command Units",
 			"annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
-			"taskSupport": "optional"
+			"taskSupport": "optional",
+			"icons": [MCPServer.make_icon(_make_shape_icon(false, Color(0.85, 0.3, 0.25)))]
 		}
 	)
 	
@@ -1255,7 +1261,8 @@ func _register_rts_mcp_tools() -> void:
 		{
 			"title": "Train Unit",
 			"annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
-			"taskSupport": "optional"
+			"taskSupport": "optional",
+			"icons": [MCPServer.make_icon(_make_shape_icon(true, Color(0.3, 0.55, 0.9)))]
 		}
 	)
 	
@@ -1281,6 +1288,19 @@ func _register_rts_mcp_tools() -> void:
 			"annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
 		}
 	)
+
+## Tiny tool icon: a circle (units) or a square (buildings) in one color.
+func _make_shape_icon(square: bool, color: Color) -> Image:
+	var size = 48
+	var img = Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var center = Vector2(size, size) / 2.0
+	for y in size:
+		for x in size:
+			var inside = absf(x - center.x) < 18 and absf(y - center.y) < 18 if square \
+				else Vector2(x, y).distance_to(center) < 20.0
+			if inside:
+				img.set_pixel(x, y, color)
+	return img
 
 # --- Tool Callback Handlers ---
 func _on_get_game_state(args: Dictionary) -> Dictionary:

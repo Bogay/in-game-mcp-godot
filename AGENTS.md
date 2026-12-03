@@ -85,6 +85,8 @@ The server utilizes a decoupled architecture routing requests to specialized reg
   * Give every new tool `annotations`. Tools that only read state must set `"readOnlyHint": true`; tools that delete or overwrite state must leave `destructiveHint` at its default (`true`).
   * If a tool declares an `outputSchema`, every successful result must carry matching `structuredContent`.
   * Keep `SUPPORTED_PROTOCOL_VERSIONS` in `mcp_protocol_handler.gd` in sync with features: only list a version once its MUST requirements are met.
+  * Never write JSON-RPC error codes as numbers. Use `ErrorCode.*` from `core/mcp_error_codes.gd` (core scripts `preload` it; game code may use `MCPErrorCode`). Add new codes there with a comment saying who defines them.
+  * When a resource's data changes, call `MCPServer.notify_resource_updated(uri)`. Prefer one resource template over many per-item resources.
 
 ### E. Optional MoldGodot Visuals (Never Redistribute)
 * **Constraint:** [Mold](https://dkliao.itch.io/mold) is a non-commercial, proprietary library. Its license forbids distributing its source, its examples, or anything derived from them.
@@ -136,6 +138,7 @@ res://
         │   ├── mcp_tool.gd                # Base class interface for static script tools
         │   ├── mcp_tool_registry.gd       # Handles static/dynamic tool registry
         │   ├── mcp_task_store.gd          # In-memory MCP task store (2025-11-25 tasks)
+        │   ├── mcp_error_codes.gd         # MCPErrorCode: named JSON-RPC error codes
         │   ├── mcp_resource.gd            # Base class interface for static script resources
         │   ├── mcp_resource_registry.gd   # Handles static/dynamic resource registry
         │   └── mcp_command_group.gd       # Base descriptor class for custom groups
@@ -254,7 +257,14 @@ func to_manifest() -> Dictionary:
 func register_function(tool_name: String, desc: String, schema: Dictionary, target: Callable, metadata: Dictionary = {}, options: Dictionary = {}) -> void:
     tool_registry.register_function(tool_name, desc, schema, target, metadata, options)
 
-# Resource Registration
-func register_dynamic_resource(uri: String, name: String, mime_type: String, desc: String, read_callback: Callable) -> void:
-    resource_registry.register_dynamic_resource(uri, name, mime_type, desc, read_callback)
+# Resource Registration (options: "title", "icons")
+func register_dynamic_resource(uri: String, name: String, mime_type: String, desc: String, read_callback: Callable, options: Dictionary = {}) -> void:
+    resource_registry.register_dynamic_resource(uri, name, mime_type, desc, read_callback, options)
+
+# Parameterized resources: read_callback(params), completions: var -> Array or Callable(prefix)
+func register_resource_template(uri_template: String, name: String, mime_type: String, desc: String, read_callback: Callable, completions: Dictionary = {}) -> void:
+    resource_registry.register_resource_template(uri_template, name, mime_type, desc, read_callback, completions)
+
+# Tell subscribers a resource changed (rate-limited, safe to call every frame)
+func notify_resource_updated(uri: String) -> void
 ```

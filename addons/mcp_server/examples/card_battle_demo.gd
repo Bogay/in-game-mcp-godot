@@ -116,10 +116,15 @@ func _ready() -> void:
         mold_skin.setup(self)
     MCPServer.tool_called.connect(_on_mcp_tool_called)
     _register_static_mcp_capabilities()
+    MCPServer.instructions = INSTRUCTIONS
     _log_message("System: Lantern Duel ready. Connect an MCP client and call cards_get_state.")
     _start_run()
 
+const INSTRUCTIONS = "You play a turn-based card battle. Call cards_get_state first: it lists the phase and which tools that phase allows (the tool list changes with the phase). Read cards://catalog for card effects."
+
 func _exit_tree() -> void:
+    if MCPServer.instructions == INSTRUCTIONS:
+        MCPServer.instructions = ""
     for tool_name in ALWAYS_TOOLS + ALL_PHASE_TOOLS:
         MCPServer.unregister_tool_name(tool_name)
     for uri in [UI_URI, CATALOG_URI, DECK_URI]:
@@ -128,6 +133,7 @@ func _exit_tree() -> void:
 # --- Game Rules ---
 func _start_run() -> void:
     deck = STARTER_DECK.duplicate()
+    MCPServer.notify_resource_updated(DECK_URI)
     player_hp = PLAYER_MAX_HP
     encounter_index = 0
     result = ""
@@ -312,6 +318,7 @@ func _choose_reward(choice_index: int) -> String:
         return "choice_index %d is out of range (%d choices)." % [choice_index, reward_choices.size()]
     if choice_index >= 0:
         deck.append(reward_choices[choice_index])
+        MCPServer.notify_resource_updated(DECK_URI)
         _log_message("Game: Added %s to the deck." % CARDS[reward_choices[choice_index]]["name"])
     else:
         _log_message("Game: Skipped the reward.")

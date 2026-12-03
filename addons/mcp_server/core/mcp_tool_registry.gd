@@ -51,6 +51,9 @@ class ProxyMCPTool extends MCPTool:
     func get_task_support() -> String:
         return _forward("get_task_support", "GetTaskSupport", "forbidden")
         
+    func get_icons() -> Array:
+        return _forward("get_icons", "GetIcons", [])
+        
     func execute(args: Dictionary) -> Dictionary:
         if _base_tool.has_method("execute"):
             @warning_ignore("redundant_await")
@@ -227,6 +230,9 @@ func _get_duck_manifest(tool: Object) -> Dictionary:
         var task_support = get_task_support(tool)
         if task_support != "forbidden":
             manifest["execution"] = { "taskSupport": task_support }
+        var icons = _call_duck(tool, "get_icons", "GetIcons", [])
+        if icons is Array and not icons.is_empty():
+            manifest["icons"] = icons
         
         var meta = {}
         if tool.has_method("get_tool_metadata"):

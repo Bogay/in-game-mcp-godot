@@ -38,6 +38,12 @@ func get_output_schema() -> Dictionary:
 func get_task_support() -> String:
     return "forbidden"
 
+## Optional icons for clients that show them (spec 2025-11-25):
+## [{ "src": "https://... or data:image/png;base64,...", "mimeType": "image/png", "sizes": ["48x48"] }]
+## MCPServer.make_icon(image) builds one from any Image.
+func get_icons() -> Array:
+    return []
+
 func to_manifest() -> Dictionary:
     var manifest = {
         "name": get_tool_name(),
@@ -53,6 +59,9 @@ func to_manifest() -> Dictionary:
     var output_schema = get_output_schema()
     if not output_schema.is_empty():
         manifest["outputSchema"] = output_schema
+    var icons = get_icons()
+    if not icons.is_empty():
+        manifest["icons"] = icons
     var task_support = get_task_support()
     if task_support != "forbidden":
         manifest["execution"] = { "taskSupport": task_support }

@@ -290,5 +290,130 @@ console.log("Tasks (2025-11-25)");
     await client.close();
 }
 
+console.log("Protocol fixes: instructions, logging, requests, templates, completions, subscriptions, icons");
+{
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    async function session(version = "2025-11-25") {
+        const init = await post({
+            jsonrpc: "2.0", id: 1, method: "initialize",
+            params: { protocolVersion: version, capabilities: { elicitation: {} }, clientInfo: { name: "proto", version: "0" } },
+        });
+        const sid = init.session;
+        const headers = { "Mcp-Session-Id": sid, "MCP-Protocol-Version": version };
+        await post({ jsonrpc: "2.0", method: "notifications/initialized" }, headers);
+        let nextId = 200;
+        const rpc = async (method, params) => (await post({ jsonrpc: "2.0", id: nextId++, method, params }, headers)).json;
+        return { sid, headers, init: init.json, rpc };
+    }
+
+    // Opens the server->client SSE stream of a session and collects JSON messages.
+    async function openStream(s) {
+        const controller = new AbortController();
+        const res = await fetch(URL_, { headers: { ...s.headers, Accept: "text/event-stream" }, signal: controller.signal });
+        const messages = [];
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        (async () => {
+            try {
+                for (;;) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    let idx;
+                    while ((idx = buffer.indexOf("\n\n")) !== -1) {
+                        const event = buffer.slice(0, idx);
+                        buffer = buffer.slice(idx + 2);
+                        const data = event.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("");
+                        try { messages.push(JSON.parse(data)); } catch {}
+                    }
+                }
+            } catch {}
+        })();
+        await sleep(100);
+        return { messages, close: () => controller.abort() };
+    }
+
+    const early = await post({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+    check("request before initialize is -32000", early.json?.error?.code === -32000, early.text);
+
+    const a = await session();
+    check("initialize returns instructions", a.init.result?.instructions === "Conformance runner: test fixtures only.");
+
+    // Logging levels
+    const streamA = await openStream(a);
+    const b = await session();
+    const streamB = await openStream(b);
+    check("invalid log level is -32602", (await a.rpc("logging/setLevel", { level: "loud" })).error?.code === -32602);
+    await a.rpc("logging/setLevel", { level: "info" });
+    await a.rpc("tools/call", { name: "test_log_levels", arguments: {} });
+    await sleep(200);
+    const levels = (st) => st.messages.filter((m) => m.method === "notifications/message" && m.params?.logger === "fixture").map((m) => m.params.level);
+    check("setLevel info filters debug for that session", JSON.stringify(levels(streamA)) === JSON.stringify(["info", "error"]), JSON.stringify(levels(streamA)));
+    check("other sessions keep their own level", JSON.stringify(levels(streamB)) === JSON.stringify(["debug", "info", "error"]), JSON.stringify(levels(streamB)));
+
+    // Server->client requests: timeout, cancellation, session binding
+    const timedOut = await a.rpc("tools/call", { name: "test_ask_client", arguments: { timeout: 0.5 } });
+    const timeoutResp = JSON.parse(timedOut.result.content[0].text);
+    check("unanswered server request times out", timeoutResp.error?.code === -32001, JSON.stringify(timeoutResp));
+    const asked = streamA.messages.filter((m) => m.method === "elicitation/create");
+    const cancelled = streamA.messages.find((m) => m.method === "notifications/cancelled");
+    check("request ids are unique counters", asked.length === 1 && /^srv-\d+$/.test(asked[0].id), JSON.stringify(asked));
+    check("client is told to cancel on timeout", cancelled?.params?.requestId === asked[0]?.id, JSON.stringify(cancelled));
+
+    // Answer from the wrong session is ignored; the right session's answer is used
+    const pending = a.rpc("tools/call", { name: "test_ask_client", arguments: { timeout: 3 } });
+    await sleep(300);
+    const req = streamA.messages.filter((m) => m.method === "elicitation/create").at(-1);
+    await post({ jsonrpc: "2.0", id: req.id, result: { action: "decline" } }, b.headers);
+    await sleep(100);
+    await post({ jsonrpc: "2.0", id: req.id, result: { action: "accept", content: { ok: true } } }, a.headers);
+    const answered = JSON.parse((await pending).result.content[0].text);
+    check("only the asked session can answer", answered.result?.action === "accept", JSON.stringify(answered));
+
+    // Resource templates and completions
+    const templates = (await a.rpc("resources/templates/list", {})).result?.resourceTemplates ?? [];
+    check("templates are listed", templates.some((t) => t.uriTemplate === "fixture://item/{name}"), JSON.stringify(templates));
+    const read = await a.rpc("resources/read", { uri: "fixture://item/pear%20tree" });
+    check("template read gets decoded variables", read.result?.contents?.[0]?.text === "item:pear tree"
+        && read.result.contents[0].uri === "fixture://item/pear%20tree", JSON.stringify(read));
+    check("template does not match extra path segments", (await a.rpc("resources/read", { uri: "fixture://item/a/b" })).error?.code === -32002);
+    check("unknown resource is -32002", (await a.rpc("resources/read", { uri: "fixture://nope" })).error?.code === -32002);
+    const comp = await a.rpc("completion/complete", { ref: { type: "ref/resource", uri: "fixture://item/{name}" }, argument: { name: "name", value: "ap" } });
+    check("completion filters template values", JSON.stringify(comp.result?.completion?.values) === JSON.stringify(["apple", "apricot"])
+        && comp.result.completion.total === 2 && comp.result.completion.hasMore === false, JSON.stringify(comp));
+    const noComp = await a.rpc("completion/complete", { ref: { type: "ref/resource", uri: "fixture://unknown/{x}" }, argument: { name: "x", value: "" } });
+    check("unknown template completes to nothing", noComp.result?.completion?.values?.length === 0, JSON.stringify(noComp));
+    check("completion without ref is -32602", (await a.rpc("completion/complete", {})).error?.code === -32602);
+
+    // Subscriptions
+    check("subscribing to an unknown resource is -32002", (await a.rpc("resources/subscribe", { uri: "fixture://nope" })).error?.code === -32002);
+    await a.rpc("resources/subscribe", { uri: "fixture://counter" });
+    await b.rpc("tools/call", { name: "test_bump_counter", arguments: { times: 20 } });
+    await sleep(150);
+    const updates = (st) => st.messages.filter((m) => m.method === "notifications/resources/updated" && m.params?.uri === "fixture://counter").length;
+    check("subscriber gets resources/updated", updates(streamA) >= 1);
+    check("updates are rate-limited", updates(streamA) <= 2, `${updates(streamA)} updates for 20 changes`);
+    await sleep(400);
+    check("the last change is still delivered", updates(streamA) === 2, `${updates(streamA)}`);
+    check("non-subscribers get nothing", updates(streamB) === 0);
+    await a.rpc("resources/unsubscribe", { uri: "fixture://counter" });
+    await b.rpc("tools/call", { name: "test_bump_counter", arguments: {} });
+    await sleep(400);
+    check("unsubscribe stops updates", updates(streamA) === 2, `${updates(streamA)}`);
+
+    // Icons and resource title
+    const tools = Object.fromEntries((await a.rpc("tools/list", {})).result.tools.map((t) => [t.name, t]));
+    const icon = tools.test_bump_counter?.icons?.[0];
+    check("tool icon is a PNG data URI", icon?.mimeType === "image/png" && icon.src.startsWith("data:image/png;base64,iVBOR")
+        && icon.sizes?.[0] === "48x48", JSON.stringify(icon)?.slice(0, 120));
+    const counter = (await a.rpc("resources/list", {})).result.resources.find((r) => r.uri === "fixture://counter");
+    check("resource has title and icon", counter?.title === "Fixture Counter" && counter?.icons?.[0]?.sizes?.[0] === "16x16", JSON.stringify(counter)?.slice(0, 160));
+
+    streamA.close();
+    streamB.close();
+}
+
 console.log(failures === 0 ? "\nAll spec feature checks passed." : `\n${failures} check(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

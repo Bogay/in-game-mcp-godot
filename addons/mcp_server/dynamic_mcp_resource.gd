@@ -5,13 +5,16 @@ var _name: String
 var _mime_type: String
 var _description: String
 var _read_callback: Callable
+var _options: Dictionary
 
-func _init(p_uri: String, p_name: String, p_mime_type: String, p_description: String, p_read_callback: Callable) -> void:
+## options: optional "title" (String) and "icons" (Array).
+func _init(p_uri: String, p_name: String, p_mime_type: String, p_description: String, p_read_callback: Callable, p_options: Dictionary = {}) -> void:
     _uri = p_uri
     _name = p_name
     _mime_type = p_mime_type
     _description = p_description
     _read_callback = p_read_callback
+    _options = p_options
 
 func get_uri() -> String:
     return _uri
@@ -50,4 +53,9 @@ func to_manifest() -> Dictionary:
     var desc = get_description()
     if desc != "":
         manifest["description"] = desc
+    if _options.get("title", "") != "":
+        manifest["title"] = str(_options["title"])
+    var icons = _options.get("icons", [])
+    if icons is Array and not icons.is_empty():
+        manifest["icons"] = icons
     return manifest
