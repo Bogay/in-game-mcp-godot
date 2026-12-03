@@ -11,15 +11,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# start_godot <scene> <port> <log file>: runs a scene headless in the background
+# start_godot <scene> <port> <log file> [auth token]: runs a scene headless in the background
 start_godot() {
-    local scene=$1 port=$2 log=$3
+    local scene=$1 port=$2 log=$3 token=${4:-}
     if [ -x ./bin/godot ]; then
-        MCP_PORT=$port ./bin/godot --headless --path . "$scene" > "$log" 2>&1 &
+        MCP_PORT=$port MCP_AUTH_TOKEN=$token ./bin/godot --headless --path . "$scene" > "$log" 2>&1 &
     elif command -v godot &> /dev/null; then
-        MCP_PORT=$port godot --headless --path . "$scene" > "$log" 2>&1 &
+        MCP_PORT=$port MCP_AUTH_TOKEN=$token godot --headless --path . "$scene" > "$log" 2>&1 &
     elif command -v flatpak &> /dev/null && flatpak list | grep -q org.godotengine.Godot; then
-        flatpak run --env=MCP_PORT=$port org.godotengine.Godot --headless --path . "$scene" > "$log" 2>&1 &
+        flatpak run --env=MCP_PORT=$port --env=MCP_AUTH_TOKEN=$token org.godotengine.Godot --headless --path . "$scene" > "$log" 2>&1 &
     else
         echo "Error: Neither 'godot' binary nor 'org.godotengine.Godot' flatpak was found."
         exit 1
@@ -45,10 +45,14 @@ echo "Starting Godot servers in headless mode..."
 start_godot res://addons/mcp_server/examples/conformance_test_runner.tscn 9090 godot_test_run.log
 start_godot res://addons/mcp_server/examples/aoe_demo.tscn 9091 godot_aoe_test_run.log
 start_godot res://addons/mcp_server/examples/visual_novel_demo.tscn 9092 godot_vn_test_run.log
+# The MCP App demo runs with a bearer token (it then listens on all interfaces).
+APP_TOKEN="test-token-$RANDOM$RANDOM"
+start_godot res://addons/mcp_server/examples/mcp_app_demo.tscn 9093 godot_app_test_run.log "$APP_TOKEN"
 wait_for_port 9090
 wait_for_port 9091
 wait_for_port 9092
-echo "Godot servers started on ports 9090 (conformance runner), 9091 (AoE demo) and 9092 (visual novel)."
+wait_for_port 9093
+echo "Godot servers started on ports 9090 (conformance runner), 9091 (AoE demo), 9092 (visual novel) and 9093 (MCP App demo)."
 
 echo "Running Model Context Protocol conformance tests..."
 # Run the @modelcontextprotocol/conformance server tests
@@ -92,7 +96,12 @@ echo "Running visual novel input checks..."
 node tests/vn_input_test.mjs http://127.0.0.1:9092/sse
 VN_EXIT_CODE=$?
 
-for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE; do
+# MCP App resources and the bearer token
+echo "Running MCP App and auth checks..."
+node tests/mcp_app_test.mjs http://127.0.0.1:9093/sse "$APP_TOKEN"
+APP_EXIT_CODE=$?
+
+for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE $APP_EXIT_CODE; do
     if [ $TEST_EXIT_CODE -eq 0 ]; then
         TEST_EXIT_CODE=$code
     fi
@@ -105,6 +114,8 @@ if [ $TEST_EXIT_CODE -ne 0 ]; then
     cat godot_aoe_test_run.log
     echo "--------------------- Visual novel -----------------------"
     cat godot_vn_test_run.log
+    echo "--------------------- MCP App demo -----------------------"
+    cat godot_app_test_run.log
     echo "========================================================="
 fi
 
