@@ -158,7 +158,7 @@ func _ready() -> void:
 	
 	_log_message("System: RTS Game initialized. Port 9090 is active.")
 
-const INSTRUCTIONS = "You control player 1 (or 2) in a real-time strategy game; player 0 is the human. Call aoe_get_game_state first for unit, building and resource ids. Call aoe_command_units and aoe_spawn_unit as tasks to learn when units arrive or finish training. Read what happened since your last turn with poll_game_events (filter with arguments { \"owner\": <your player> })."
+const INSTRUCTIONS = "You control player 1 (or 2) in a real-time strategy game; player 0 is the human. Call aoe_get_game_state first for unit, building and resource ids. Call aoe_command_units, aoe_spawn_unit and aoe_place_building as tasks to learn when units arrive, finish training or finish a building. Read what happened since your last turn with poll_game_events (filter with arguments { \"owner\": <your player> })."
 
 ## Event types this scene offers (io.modelcontextprotocol/events and poll_game_events).
 const RTS_EVENTS := ["aoe.unit_trained", "aoe.building_completed", "aoe.entity_destroyed", "aoe.order_failed"]
@@ -910,10 +910,13 @@ func _deferred_spawn_unit(player_id: int, building_id: int, unit_type: String) -
 			return { "ok": false, "reason": reason + "." }
 	return { "ok": false, "reason": "Building %d is not a finished building owned by player %d." % [building_id, player_id] }
 
-func _deferred_place_building(player_id: int, villager_id: int, building_type: String, pos: Vector2) -> void:
+## Returns { "ok": true, "site": AoEBuilding, "builder": AoEUnit, "cost": int } or { "ok": false, "reason": String }.
+func _deferred_place_building(player_id: int, villager_id: int, building_type: String, pos: Vector2) -> Dictionary:
+	if not ["house", "barracks"].has(building_type):
+		return { "ok": false, "reason": "building_type must be house or barracks." }
 	var builder = _find_entity_by_id(unit_container.get_children(), villager_id)
 	if builder and builder.owner_id == player_id and builder.unit_type == "villager":
-		var cost = 50 if building_type == "house" else 150
+		var cost = _building_cost(building_type)
 		if players[player_id]["wood"] >= cost:
 			players[player_id]["wood"] -= cost
 			var site = _spawn_building_internal(player_id, building_type, pos, true)
@@ -923,9 +926,15 @@ func _deferred_place_building(player_id: int, villager_id: int, building_type: S
 			builder.target_position = site.position
 			_log_message("Building: Player %d placed %s site at (%d, %d)." % [player_id, building_type.capitalize(), int(pos.x), int(pos.y)])
 			command_issued.emit(player_id, [builder.unit_id], "build", site.position)
+			return { "ok": true, "site": site, "builder": builder, "cost": cost }
 		else:
 			_log_message("System: Player %d insufficient wood for %s." % [player_id, building_type])
 			order_failed.emit(player_id, "Need %d wood" % cost, pos)
+			return { "ok": false, "reason": "Need %d wood." % cost }
+	return { "ok": false, "reason": "Unit %d is not a villager of player %d." % [villager_id, player_id] }
+
+static func _building_cost(building_type: String) -> int:
+	return 50 if building_type == "house" else 150
 
 # --- UI Sidebar Layout Setup ---
 func _setup_ui() -> void:
@@ -1315,7 +1324,7 @@ func _register_rts_mcp_tools() -> void:
 	# 4. Place Building
 	MCPServer.register_function(
 		"aoe_place_building",
-		"Spawns a building site (house/barracks) and commands a villager to build/construct it.",
+		"Spawns a building site (house/barracks) and commands a villager to build/construct it. As a task, finishes when the building is complete; cancelling removes the site and refunds the wood.",
 		{
 			"type": "object",
 			"properties": {
@@ -1331,7 +1340,8 @@ func _register_rts_mcp_tools() -> void:
 		{},
 		{
 			"title": "Place Building",
-			"annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+			"annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+			"taskSupport": "optional"
 		}
 	)
 
@@ -1581,10 +1591,52 @@ func _on_place_building(args: Dictionary) -> Dictionary:
 	var ty = clampf(float(args.get("y", 300.0)), 24.0, screen_height - 24.0)
 	var pos = Vector2(tx, ty)
 	
-	# Execute deferred to comply with the thread safety rule
-	call_deferred("_deferred_place_building", player_id, villager_id, building_type, pos)
+	var task_id = MCPServer.get_task_id(args)
+	if task_id == "":
+		# Execute deferred to comply with the thread safety rule
+		call_deferred("_deferred_place_building", player_id, villager_id, building_type, pos)
+		return {
+			"isError": false,
+			"content": [{"type": "text", "text": "Construction command queued: Player %d placing %s at (%d, %d)." % [player_id, building_type, int(tx), int(ty)]}]
+		}
 	
-	return {
-		"isError": false,
-		"content": [{"type": "text", "text": "Construction command queued: Player %d placing %s at (%d, %d)." % [player_id, building_type, int(tx), int(ty)]}]
-	}
+	# Task: place the site on the next frame (Execution Rule), then wait for building_completed.
+	await get_tree().process_frame
+	var placed = _deferred_place_building(player_id, villager_id, building_type, pos)
+	if not placed["ok"]:
+		return _task_error(placed["reason"])
+	return await _follow_construction(task_id, placed["site"], placed["builder"], placed["cost"])
+
+## Waits until the site is finished. Cancelling the task removes the site, refunds the
+## wood and sends the builder back to idle.
+func _follow_construction(task_id: String, site: AoEBuilding, builder: AoEUnit, cost: int) -> Dictionary:
+	var progress = { "done": false }
+	var on_completed = func(building: AoEBuilding) -> void:
+		if building == site:
+			progress["done"] = true
+	building_completed.connect(on_completed)
+	
+	var result: Dictionary
+	while true:
+		if progress["done"]:
+			result = _task_ok({ "building_id": site.building_id, "building_type": site.building_type,
+				"position": [roundf(site.position.x), roundf(site.position.y)] })
+			break
+		if not is_instance_valid(site) or site.is_queued_for_deletion():
+			result = _task_error("The construction site was destroyed.")
+			break
+		if not MCPServer.is_task_active(task_id):
+			if is_instance_valid(builder) and builder.state == "building" and builder.target_entity_id == site.building_id:
+				builder.state = "idle"
+			players[site.owner_id]["wood"] += cost
+			site.queue_free()
+			_log_message("AI Task: Player %d cancelled a %s site (refunded)." % [site.owner_id, site.building_type])
+			result = _task_error("Construction cancelled; wood refunded.")
+			break
+		var builder_busy = is_instance_valid(builder) and builder.state == "building" and builder.target_entity_id == site.building_id
+		MCPServer.set_task_status_message(task_id, "%d%% built%s" % [int(100.0 * site.health / site.max_health),
+			"" if builder_busy else " (no builder on site)"])
+		await get_tree().physics_frame
+	
+	building_completed.disconnect(on_completed)
+	return result
