@@ -255,10 +255,15 @@ func _show_speaker(speaker_id: String, speaker: Dictionary) -> void:
     _loop(layer, 4.0, func(t): layer.scale = Vector2(1.0, 1.0 + 0.015 * _wave(t)))
     _draw_bust(layer, speaker_id, Color.html(speaker["color"]))
     layer.modulate.a = 0.0
+    # A WeakRef, because the speaker may change again before this runs and free the layer.
+    var layer_ref = weakref(layer)
     var enter = func():
-        var tween = layer.create_tween().set_parallel().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-        tween.tween_property(layer, "position:y", 0.0, 0.35).from(16.0)
-        tween.tween_property(layer, "modulate:a", 1.0, 0.25)
+        var entering = layer_ref.get_ref()
+        if entering == null:
+            return
+        var tween = entering.create_tween().set_parallel().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+        tween.tween_property(entering, "position:y", 0.0, 0.35).from(16.0)
+        tween.tween_property(entering, "modulate:a", 1.0, 0.25)
     _queue(0.15, enter)
 
 func _bust(layer: MoldUiLayer, shape: MoldShape, style: MoldStyle, at: Vector2, order: int) -> MoldUiHandle:
