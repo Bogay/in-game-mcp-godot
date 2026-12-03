@@ -17,6 +17,26 @@ func _ready() -> void:
     add_child(metrics_tool)
     MCPServer.register_tool(metrics_tool)
     
+    # 1b. Game-wide tools: screenshot, input, time control, engine logs.
+    # Define your InputMap actions before registering simulate_input; its schema lists them.
+    # Restrict input with input_tool.allowed_actions / allow_keys / allow_mouse.
+    for script_name in ["tool_screenshot.gd", "tool_simulate_input.gd", "tool_time_control.gd", "tool_get_logs.gd"]:
+        var game_tool = load("res://addons/mcp_server/tools/" + script_name).new()
+        add_child(game_tool)
+        MCPServer.register_tool(game_tool)
+    
+    # 1c. Allowlisted node access: only what you expose can be read, set or called
+    # (tools list_exposed, set_exposed_property, call_exposed_method).
+    # MCPServer.expose_property($Player, "speed")              # read and write
+    # MCPServer.expose_property($Player, "health", false)      # read only
+    # MCPServer.expose_method($Spawner, "spawn_wave", "Starts the next wave.")
+    
+    # 1d. Game events: clients subscribe (events/poll, events/stream) or call poll_game_events.
+    MCPServer.register_event("player.died", "The player lost a life.",
+        { "type": "object", "properties": { "lives_left": { "type": "integer" }, "cause": { "type": "string" } } })
+    MCPServer.register_event_poll_tool()
+    # Later, from game code: MCPServer.emit_event("player.died", { "lives_left": 2, "cause": "lava" })
+    
     # 2. Register a dynamic lambda tool using the first-class Callable wrapper
     MCPServer.register_function(
         "spawn_item",

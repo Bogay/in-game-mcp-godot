@@ -150,13 +150,19 @@ func _ready() -> void:
 	# 7. Connect to MCP Server tool logger
 	MCPServer.tool_called.connect(_on_mcp_tool_called)
 	
-	# 8. Register MCP RTS tools
+	# 8. Register MCP RTS tools, game events and the game-wide tools
 	_register_rts_mcp_tools()
+	_register_rts_events()
+	_register_game_wide_tools()
 	MCPServer.instructions = INSTRUCTIONS
 	
 	_log_message("System: RTS Game initialized. Port 9090 is active.")
 
-const INSTRUCTIONS = "You control player 1 (or 2) in a real-time strategy game; player 0 is the human. Call aoe_get_game_state first for unit, building and resource ids. Call aoe_command_units and aoe_spawn_unit as tasks to learn when units arrive or finish training."
+const INSTRUCTIONS = "You control player 1 (or 2) in a real-time strategy game; player 0 is the human. Call aoe_get_game_state first for unit, building and resource ids. Call aoe_command_units and aoe_spawn_unit as tasks to learn when units arrive or finish training. Read what happened since your last turn with poll_game_events (filter with arguments { \"owner\": <your player> })."
+
+## Event types this scene offers (io.modelcontextprotocol/events and poll_game_events).
+const RTS_EVENTS := ["aoe.unit_trained", "aoe.building_completed", "aoe.entity_destroyed", "aoe.order_failed"]
+const GAME_WIDE_TOOLS := ["take_screenshot", "control_time", "get_game_logs"]
 
 func _exit_tree() -> void:
 	if MCPServer.instructions == INSTRUCTIONS:
@@ -166,6 +172,11 @@ func _exit_tree() -> void:
 	MCPServer.unregister_tool_name("aoe_command_units")
 	MCPServer.unregister_tool_name("aoe_spawn_unit")
 	MCPServer.unregister_tool_name("aoe_place_building")
+	MCPServer.unregister_tool_name("poll_game_events")
+	for tool_name in GAME_WIDE_TOOLS:
+		MCPServer.unregister_tool_name(tool_name)
+	for event_name in RTS_EVENTS:
+		MCPServer.unregister_event(event_name)
 	_log_message("System: RTS Game tools unregistered.")
 
 func _spawn_initial_resources() -> void:
@@ -1198,6 +1209,41 @@ func _on_mcp_tool_called(tool_name: String, arguments: Dictionary, response: Dic
 		_log_message("AI Call: '%s' with %s -> %s" % [tool_name, arg_str, status])
 
 # --- MCP Tool Registrations ---
+## Game events for AI players. Payloads stay small (ids, types, positions);
+## aoe_get_game_state has the details. Subscribers filter with { "owner": <player> }.
+func _register_rts_events() -> void:
+	var by_owner := { "type": "object", "properties": {
+		"owner": { "type": "integer", "description": "Only events of this player (0 = human, 1, 2)." } } }
+	MCPServer.register_event("aoe.unit_trained", "A unit finished training.",
+		{ "type": "object", "properties": { "owner": { "type": "integer" }, "unit_id": { "type": "integer" },
+			"unit_type": { "type": "string" }, "building_id": { "type": "integer" } } }, by_owner)
+	MCPServer.register_event("aoe.building_completed", "A building finished construction.",
+		{ "type": "object", "properties": { "owner": { "type": "integer" }, "building_id": { "type": "integer" },
+			"building_type": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" } } }, by_owner)
+	MCPServer.register_event("aoe.entity_destroyed", "A unit died or a building was destroyed.",
+		{ "type": "object", "properties": { "owner": { "type": "integer" }, "kind": { "type": "string", "enum": ["unit", "building"] },
+			"entity_type": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" } } }, by_owner)
+	MCPServer.register_event("aoe.order_failed", "An order could not be carried out (not enough resources, population cap).",
+		{ "type": "object", "properties": { "owner": { "type": "integer" }, "reason": { "type": "string" } } }, by_owner)
+	MCPServer.register_event_poll_tool()
+	training_finished.connect(func(building: AoEBuilding, unit_type: String, unit: AoEUnit):
+		MCPServer.emit_event("aoe.unit_trained", { "owner": building.owner_id, "unit_id": unit.unit_id,
+			"unit_type": unit_type, "building_id": building.building_id }))
+	building_completed.connect(func(building: AoEBuilding):
+		MCPServer.emit_event("aoe.building_completed", { "owner": building.owner_id, "building_id": building.building_id,
+			"building_type": building.building_type, "x": building.position.x, "y": building.position.y }))
+	entity_destroyed.connect(func(kind: String, entity_type: String, owner_id: int, at: Vector2):
+		MCPServer.emit_event("aoe.entity_destroyed", { "owner": owner_id, "kind": kind, "entity_type": entity_type, "x": at.x, "y": at.y }))
+	order_failed.connect(func(player_id: int, reason: String, _at: Vector2):
+		MCPServer.emit_event("aoe.order_failed", { "owner": player_id, "reason": reason }))
+
+## Screenshot, time control and engine logs; see addons/mcp_server/tools/.
+func _register_game_wide_tools() -> void:
+	for script_name in ["tool_screenshot.gd", "tool_time_control.gd", "tool_get_logs.gd"]:
+		var tool = load("res://addons/mcp_server/tools/" + script_name).new()
+		add_child(tool)
+		MCPServer.register_tool(tool)
+
 func _register_rts_mcp_tools() -> void:
 	# 1. Get Game State
 	MCPServer.register_function(
