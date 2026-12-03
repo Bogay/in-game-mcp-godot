@@ -1,8 +1,8 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://blarw7sfqsrs5"]
 
-[ext_resource type="Script" path="res://addons/mcp_server/examples/card_battle_demo.gd" id="1_cards"]
+[ext_resource type="Script" uid="uid://c2rmdnfjhhhkr" path="res://addons/mcp_server/examples/card_battle_demo.gd" id="1_cards"]
 
-[node name="CardBattleDemo" type="Control"]
+[node name="CardBattleDemo" type="Control" unique_id=1277937658]
 layout_mode = 3
 anchors_preset = 15
 anchor_right = 1.0

@@ -1,8 +1,8 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://xa0xi7r0a6uv"]
 
-[ext_resource type="Script" path="res://addons/mcp_server/examples/visual_novel_demo.gd" id="1_vn"]
+[ext_resource type="Script" uid="uid://durvw27h5oanb" path="res://addons/mcp_server/examples/visual_novel_demo.gd" id="1_vn"]
 
-[node name="VisualNovelDemo" type="Control"]
+[node name="VisualNovelDemo" type="Control" unique_id=1152399484]
 layout_mode = 3
 anchors_preset = 15
 anchor_right = 1.0
