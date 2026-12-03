@@ -17,6 +17,8 @@ func _ready() -> void:
     _register_modern_fixtures()
     _register_input_required_fixtures()
     _register_task_extension_fixtures()
+    # 5. Game-wide tools (screenshot, input, time, logs, exposed members, events)
+    _register_game_tool_fixtures()
     
     print("[Conformance Runner] Ready. Waiting for conformance tests to connect on port %d..." % MCPServer.port)
 
@@ -497,6 +499,85 @@ func _register_task_extension_fixtures() -> void:
             await get_tree().create_timer(0.2).timeout
             return _text("Hello, %s! (finished as a task)" % name),
         {}, { "taskSupport": "required" })
+
+# --- Game-wide tools ---
+
+var _jump_presses := 0
+var _last_key := ""
+
+func _input(event: InputEvent) -> void:
+    if event.is_action_pressed("mcp_test_jump"):
+        _jump_presses += 1
+    if event is InputEventKey and event.pressed:
+        _last_key = OS.get_keycode_string(event.keycode)
+
+## A node whose members are exposed to AI through MCPServer.expose_*.
+class ExposedTarget extends Node:
+    var speed: float = 1.0
+    var label: String = "start"
+    var tint: Color = Color.WHITE
+    var spot: Vector2 = Vector2.ZERO
+    var hidden_secret: int = 42
+    func add(a: int, b: int) -> int:
+        return a + b
+    func move_by(offset: Vector2, times: int = 1) -> Vector2:
+        spot += offset * times
+        return spot
+    func wait_and_echo(text: String) -> String:
+        await get_tree().process_frame
+        return "echo:" + text
+
+func _register_game_tool_fixtures() -> void:
+    # Define input actions before registering simulate_input: its schema lists them.
+    if not InputMap.has_action("mcp_test_jump"):
+        InputMap.add_action("mcp_test_jump")
+    for script_path in ["tool_screenshot.gd", "tool_simulate_input.gd", "tool_time_control.gd", "tool_get_logs.gd"]:
+        var tool = load("res://addons/mcp_server/tools/" + script_path).new()
+        add_child(tool)
+        MCPServer.register_tool(tool)
+    
+    MCPServer.register_function("test_input_stats", "How often mcp_test_jump was pressed and the last key.", {},
+        func(_args: Dictionary) -> Dictionary:
+            return { "jump_presses": _jump_presses, "last_key": _last_key },
+        {}, { "outputSchema": { "type": "object", "properties": {
+            "jump_presses": { "type": "integer" }, "last_key": { "type": "string" } }, "required": ["jump_presses", "last_key"] } })
+    
+    var target := ExposedTarget.new()
+    target.name = "ExposedTarget"
+    add_child(target)
+    MCPServer.expose_property(target, "speed")
+    MCPServer.expose_property(target, "label", false)
+    MCPServer.expose_property(target, "tint")
+    MCPServer.expose_property(target, "spot")
+    MCPServer.expose_method(target, "add", "Adds two integers.")
+    MCPServer.expose_method(target, "move_by", "Moves spot by offset, times times.")
+    MCPServer.expose_method(target, "wait_and_echo", "Echoes after a frame (coroutine).")
+    
+    MCPServer.register_event("fixture.ping", "Emitted by test_emit_event.",
+        { "type": "object", "properties": { "n": { "type": "integer" }, "team": { "type": "string" } } },
+        { "type": "object", "properties": { "team": { "type": "string", "description": "Only this team." } } })
+    MCPServer.register_event_poll_tool()
+    MCPServer.register_function("test_emit_event", "Emits `count` fixture.ping events for `team`.",
+        { "type": "object", "properties": { "count": { "type": "integer", "default": 1 }, "team": { "type": "string", "default": "red" } } },
+        func(args: Dictionary) -> Dictionary:
+            for i in int(args.get("count", 1)):
+                MCPServer.emit_event("fixture.ping", { "n": i, "team": str(args.get("team", "red")) })
+            return _text("emitted"))
+    
+    MCPServer.register_function("test_toggle_event_type", "Registers or removes the fixture.temp event type.", {},
+        func(_args: Dictionary) -> Dictionary:
+            if MCPServer.event_hub.types.has("fixture.temp"):
+                MCPServer.unregister_event("fixture.temp")
+                return _text("removed")
+            MCPServer.register_event("fixture.temp", "Exists between two toggles.", {})
+            return _text("added"))
+    
+    MCPServer.register_function("test_make_error", "push_error and push_warning with a marker text.",
+        { "type": "object", "properties": { "marker": { "type": "string" } }, "required": ["marker"] },
+        func(args: Dictionary) -> Dictionary:
+            push_warning("fixture warning " + str(args["marker"]))
+            push_error("fixture error " + str(args["marker"]))
+            return _text("logged"))
 
 func _clone_dynamic_tool(tool: DynamicMCPTool) -> DynamicMCPTool:
     return DynamicMCPTool.new(tool._tool_name, tool._description, tool._schema, tool._target, tool._metadata, tool._options)

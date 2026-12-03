@@ -68,12 +68,16 @@ echo "Running 2026-07-28 feature checks..."
 node tests/modern_features_test.mjs http://127.0.0.1:9090/sse
 MODERN_FEATURE_EXIT_CODE=$?
 
+echo "Running game tool checks..."
+node tests/game_tools_test.mjs http://127.0.0.1:9090/sse
+GAME_TOOLS_EXIT_CODE=$?
+
 # Run task checks against the real AoE game simulation
 echo "Running AoE task checks..."
 node tests/aoe_tasks_test.mjs http://127.0.0.1:9091/sse
 AOE_EXIT_CODE=$?
 
-for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $AOE_EXIT_CODE; do
+for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $AOE_EXIT_CODE; do
     if [ $TEST_EXIT_CODE -eq 0 ]; then
         TEST_EXIT_CODE=$code
     fi

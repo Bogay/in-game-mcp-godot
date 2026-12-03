@@ -106,12 +106,18 @@ console.log("Training as a task");
 {
     s = await state();
     const before = s.units.filter((u) => u.owner_id === PLAYER).length;
+    const poll = async (cursor) => JSON.parse((await call("poll_game_events",
+        { name: "aoe.unit_trained", arguments: { owner: PLAYER }, cursor })).result.content[0].text);
+    const start = await poll(null);
     const run = await runTask("aoe_spawn_unit", { player_id: PLAYER, building_id: tc.building_id, unit_type: "villager" });
     check("task completes when the unit appears", run.final?.status === "completed", JSON.stringify(run.final ?? run.created));
     s = await state();
     const trained = s.units.find((u) => u.unit_id === run.data?.unit_id);
     check("result names the new unit", trained?.type === "villager" && trained.owner_id === PLAYER, JSON.stringify(run.data));
     check("unit count went up", s.units.filter((u) => u.owner_id === PLAYER).length === before + 1);
+    const events = (await poll(start.cursor)).events ?? [];
+    check("aoe.unit_trained event names the unit", events.length === 1 && events[0].data.unit_id === run.data?.unit_id
+        && events[0].data.owner === PLAYER, JSON.stringify(events));
 }
 
 console.log("Cancelling training refunds it");
