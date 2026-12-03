@@ -3,8 +3,17 @@ extends RefCounted
 signal tool_called(tool_name: String, arguments: Dictionary, response: Dictionary)
 signal request_sent(session_id: String, payload: Dictionary)
 
+## Protocol revisions this server can speak, newest first.
+const SUPPORTED_PROTOCOL_VERSIONS: PackedStringArray = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+const LATEST_PROTOCOL_VERSION := "2025-11-25"
+## First revision that removed JSON-RPC batching.
+const NO_BATCHING_SINCE := "2025-06-18"
+
 # Handshake states: 0 = Uninitialized, 1 = Initializing, 2 = Initialized
 var handshake_states: Dictionary = {}
+
+## Negotiated protocol version per session: session_id -> String
+var session_versions: Dictionary = {}
 
 var tool_registry: RefCounted
 var resource_registry: RefCounted
@@ -22,6 +31,29 @@ class Promise extends RefCounted:
 func _init(p_tool_registry: RefCounted, p_resource_registry: RefCounted) -> void:
     tool_registry = p_tool_registry
     resource_registry = p_resource_registry
+
+static func is_supported_version(version: String) -> bool:
+    return SUPPORTED_PROTOCOL_VERSIONS.has(version)
+
+## Returns the requested version if supported, otherwise the latest one we support.
+## The client decides whether it can continue with our answer.
+static func negotiate_version(requested: Variant) -> String:
+    if requested is String and is_supported_version(requested):
+        return requested
+    return LATEST_PROTOCOL_VERSION
+
+## Negotiated version of a session, or "" before initialize.
+func get_session_version(session_id: String) -> String:
+    return session_versions.get(session_id, "")
+
+## Forgets all per-session state (handshake, version).
+func close_session(session_id: String) -> void:
+    handshake_states.erase(session_id)
+    session_versions.erase(session_id)
+
+func reset_sessions() -> void:
+    handshake_states.clear()
+    session_versions.clear()
 
 ## Sends a request from server to a specific client session and awaits the response
 func send_request(session_id: String, method: String, params: Dictionary) -> Dictionary:
@@ -49,6 +81,10 @@ func process_message(session_id: String, text: String) -> String:
         
     var data = json.get_data()
     if data is Array:
+        # Batching was removed in 2025-06-18; older sessions may still use it.
+        var version = get_session_version(session_id)
+        if version != "" and version >= NO_BATCHING_SINCE:
+            return JSON.stringify(_make_error_dict(null, -32600, "Invalid Request: JSON-RPC batching is not supported in protocol version %s" % version))
         # Batch Request processing
         var responses: Array = []
         for item in data:
@@ -101,6 +137,11 @@ func _process_single_message(session_id: String, message: Dictionary) -> Variant
                 return null
             
             handshake_states[session_id] = 1
+            var init_params = message.get("params")
+            if not (init_params is Dictionary):
+                init_params = {}
+            var protocol_version = negotiate_version(init_params.get("protocolVersion"))
+            session_versions[session_id] = protocol_version
                     
             var capabilities = {
                 "tools": {
@@ -122,7 +163,7 @@ func _process_single_message(session_id: String, message: Dictionary) -> Variant
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": {
-                    "protocolVersion": "2024-11-05",
+                    "protocolVersion": protocol_version,
                     "capabilities": capabilities,
                     "serverInfo": {
                         "name": "godot-in-game-mcp-server",
@@ -185,7 +226,7 @@ func _process_single_message(session_id: String, message: Dictionary) -> Variant
                 return _make_error_dict(id, -32602, "Invalid params: Missing tool name")
                 
             if not tool_registry.available_tools.has(tool_name):
-                return _make_error_dict(id, -32601, "Method not found: Tool '%s' is not registered" % tool_name)
+                return _make_error_dict(id, -32602, "Unknown tool: %s" % tool_name)
                 
             # Merge _meta and session_id into arguments under special key so tools can access context
             var meta = {}
@@ -208,6 +249,8 @@ func _process_single_message(session_id: String, message: Dictionary) -> Variant
                     "isError": true,
                     "content": [{"type": "text", "text": "Tool did not return a valid dictionary response"}]
                 }
+            else:
+                execution_result = tool_registry.finalize_tool_result(tool, execution_result)
             
             tool_called.emit(tool_name, arguments, execution_result)
                 

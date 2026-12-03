@@ -8,6 +8,7 @@ This project is inspired by [InGameMCP](https://github.com/yayapipi/InGameMCP), 
 
 ## ✨ Features
 
+- **Current MCP Spec:** Negotiates protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` per session. Supports tool titles, behaviour annotations and structured output (`outputSchema` / `structuredContent`).
 - **Dual Transport Layers:** Supports standard Server-Sent Events (**SSE** over HTTP) and raw **WebSockets** (configurable in Inspector or via `--mcp-transport`).
 - **Dynamic Tool Registry (`notifications/tools/list_changed`):** Fully supports runtime changes to capabilities. Instantly alerts external clients of tool additions or removals to trigger real-time rediscovery.
 - **MCP Resources System:** Expose live game variables, configuration sheets, or telemetry via [mcp_resource.gd](file:///home/bogay/workspace/in-game-mcp-godot/addons/mcp_server/core/mcp_resource.gd). Automatically triggers `notifications/resources/list_changed` notifications.
@@ -26,6 +27,7 @@ The workspace includes the automated test script and the plugin code located und
 ```text
 res://
 ├── run_conformance_tests.sh         # Headless script for conformance testing
+├── tests/spec_features_test.mjs     # Checks newer spec features (run by the script above)
 ├── bin/                             # Optional repo-local Godot binary (git-ignored)
 └── addons/mcp_server/
     ├── plugin.cfg                   # Editor plugin descriptor
@@ -178,6 +180,25 @@ func execute(args: Dictionary) -> Dictionary:
         "content": [{"type": "text", "text": "Player health is: %d" % player.health}]
     }
 ```
+Optional hooks describe the tool to clients. All of them are optional:
+
+```gdscript
+func get_title() -> String:
+    return "Get Player Health"          # display name
+
+func get_annotations() -> Dictionary:
+    # Hints only; clients must not trust them for security decisions.
+    return { "readOnlyHint": true, "openWorldHint": false }
+
+func get_output_schema() -> Dictionary:
+    # Declares the shape of structuredContent (see "Structured Output" below).
+    return {
+        "type": "object",
+        "properties": { "health": { "type": "integer" } },
+        "required": ["health"]
+    }
+```
+
 **Registration:**
 ```gdscript
 var health_tool = load("res://my_tool.gd").new()
@@ -205,16 +226,54 @@ MCPServer.register_function(
         return {
             "isError": false,
             "content": [{"type": "text", "text": "Heal command queued."}]
-        }
+        },
+    {},  # metadata, sent as _meta (e.g. MCP App links)
+    {    # options: title, annotations, outputSchema
+        "title": "Heal Player",
+        "annotations": { "destructiveHint": false, "idempotentHint": false }
+    }
 )
 ```
 
+#### Tool annotations
+
+| Hint | Meaning | Default |
+| :--- | :--- | :--- |
+| `readOnlyHint` | The tool does not change the game. | `false` |
+| `destructiveHint` | Changes may remove or overwrite state (only when not read-only). | `true` |
+| `idempotentHint` | Calling again with the same arguments has no further effect. | `false` |
+| `openWorldHint` | The tool reaches outside the game (network, files). | `true` |
+
+#### Structured output
+
+Declare an `outputSchema` and the tool can return plain data. The registry wraps it as `structuredContent` and adds a JSON text copy to `content` for older clients:
+
+```gdscript
+MCPServer.register_function(
+    "get_player_position",
+    "Returns the player's position in world units.",
+    { "type": "object", "properties": {} },
+    func(_args): return { "x": player.position.x, "y": player.position.y },
+    {},
+    {
+        "annotations": { "readOnlyHint": true },
+        "outputSchema": {
+            "type": "object",
+            "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+            "required": ["x", "y"]
+        }
+    }
+)
+```
+
+You can also return `{ "structuredContent": {...}, "content": [...] }` yourself. If a tool declares an `outputSchema` but returns no `structuredContent`, the call becomes an error result, because spec-compliant clients would reject it anyway.
+
 ### 3. Command Groups with Prefixes
-Group multiple tools under a common prefix namespace (e.g. `admin/restart_game`, `admin/spawn_boss`):
+Group multiple tools under a common prefix namespace (e.g. `admin_restart_game`, `admin_spawn_boss`). Tool names must match `^[a-zA-Z0-9_-]{1,64}$`, so use `_` or `-` as the separator:
 
 ```gdscript
 var admin_group = MCPCommandGroup.new()
-admin_group.prefix = "admin/"
+admin_group.prefix = "admin_"
 admin_group.description = "Debugging and administration utilities."
 add_child(admin_group)
 
@@ -222,7 +281,7 @@ add_child(admin_group)
 admin_group.add_child(RestartTool.new())
 admin_group.add_child(SpawnTool.new())
 
-# Registers all child tools under the "admin/" namespace
+# Registers all child tools under the "admin_" namespace
 MCPServer.register_command_group(admin_group)
 ```
 
@@ -240,6 +299,8 @@ public partial class MyCSGameTool : Node
     public string GetToolName() => "get_game_version";
     public string GetDescription() => "Gets current build string.";
     public Dictionary GetInputSchema() => new Dictionary { { "type", "object" } };
+    // Optional: GetTitle(), GetAnnotations(), GetOutputSchema()
+    public Dictionary GetAnnotations() => new Dictionary { { "readOnlyHint", true } };
 
     public Dictionary Execute(Dictionary args)
     {
@@ -282,6 +343,18 @@ MCPServer.register_dynamic_resource(
 
 ## 📡 Protocol Specification Support
 
+The server negotiates the protocol version during `initialize`. It answers with the client's version if it supports it, otherwise with the latest one (`2025-11-25`):
+
+| Version | Notes |
+| :--- | :--- |
+| `2025-11-25`, `2025-06-18` | JSON-RPC batches are rejected (removed from the spec). |
+| `2025-03-26`, `2024-11-05` | JSON-RPC batches are accepted. |
+
+The HTTP transport (`/sse`) speaks both Streamable HTTP and the legacy HTTP+SSE transport:
+
+- **Streamable HTTP:** `POST /sse` (the first `initialize` gets an `Mcp-Session-Id`), `GET /sse` with the session header for a server-to-client stream, and `DELETE /sse` to end the session. Unknown or ended sessions get `404`, which tells clients to initialize again (for example after the game restarts). An unsupported `MCP-Protocol-Version` header gets `400`.
+- **Legacy HTTP+SSE:** `GET /sse` without a session header returns an `endpoint` event, and messages go to `POST /message?sessionId=...`.
+
 The server supports standard JSON-RPC 2.0 frames:
 
 | Method / Notification | Type | Purpose |
@@ -314,7 +387,7 @@ Ensure that all tools adhere strictly to the JSON Schema specification using the
 ./run_conformance_tests.sh
 ```
 
-The script will launch Godot in headless mode, trigger `conformance_mode` to load mockup entities, and execute the official `@modelcontextprotocol/conformance` test suite.
+The script will launch Godot in headless mode, trigger `conformance_mode` to load mockup entities, and execute the official `@modelcontextprotocol/conformance` test suite. It then runs [`tests/spec_features_test.mjs`](tests/spec_features_test.mjs), which checks version negotiation, tool annotations, structured output, batching and the HTTP session lifecycle with the official SDK client.
 
 The script looks for Godot in this order:
 

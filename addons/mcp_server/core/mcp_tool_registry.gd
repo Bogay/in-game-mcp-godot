@@ -10,7 +10,8 @@ var cached_manifests: Array = []
 
 var _tool_name_regex: RegEx
 
-# Nested ProxyMCPTool helper
+# Nested ProxyMCPTool helper: renames a duck-typed tool (command group prefix)
+# and forwards every optional hook in snake_case or PascalCase.
 class ProxyMCPTool extends MCPTool:
     var _base_tool: Object
     var _custom_name: String
@@ -19,30 +20,33 @@ class ProxyMCPTool extends MCPTool:
         _base_tool = base_tool
         _custom_name = custom_name
         
+    func _forward(snake: String, pascal: String, fallback: Variant) -> Variant:
+        if _base_tool.has_method(snake):
+            return _base_tool.call(snake)
+        elif _base_tool.has_method(pascal):
+            return _base_tool.call(pascal)
+        return fallback
+        
     func get_tool_name() -> String:
         return _custom_name
         
     func get_description() -> String:
-        if _base_tool.has_method("get_description"):
-            return _base_tool.get_description()
-        elif _base_tool.has_method("GetDescription"):
-            return _base_tool.GetDescription()
-        return "No description."
+        return _forward("get_description", "GetDescription", "No description.")
         
     func get_input_schema() -> Dictionary:
-        var schema: Dictionary = {}
-        if _base_tool.has_method("get_input_schema"):
-            schema = _base_tool.get_input_schema()
-        elif _base_tool.has_method("GetInputSchema"):
-            schema = _base_tool.GetInputSchema()
-        else:
-            return { "type": "object", "properties": {}, "required": [] }
-            
-        if schema.is_empty() or not schema.has("type"):
-            var full_schema = { "type": "object", "properties": {}, "required": [] }
-            full_schema.merge(schema, true)
-            return full_schema
-        return schema
+        return _forward("get_input_schema", "GetInputSchema", {})
+        
+    func get_title() -> String:
+        return _forward("get_title", "GetTitle", "")
+        
+    func get_annotations() -> Dictionary:
+        return _forward("get_annotations", "GetAnnotations", {})
+        
+    func get_output_schema() -> Dictionary:
+        return _forward("get_output_schema", "GetOutputSchema", {})
+        
+    func get_tool_metadata() -> Dictionary:
+        return _forward("get_tool_metadata", "GetToolMetadata", {})
         
     func execute(args: Dictionary) -> Dictionary:
         if _base_tool.has_method("execute"):
@@ -84,18 +88,19 @@ func unregister_tool_name(tool_name: String) -> void:
         available_tools.erase(tool_name)
         _rebuild_manifests()
 
-func register_function(tool_name: String, desc: String, schema: Dictionary, target: Callable, metadata: Dictionary = {}) -> void:
+## options: optional "title" (String), "annotations" (Dictionary) and "outputSchema" (Dictionary).
+func register_function(tool_name: String, desc: String, schema: Dictionary, target: Callable, metadata: Dictionary = {}, options: Dictionary = {}) -> void:
     if not _validate_tool_name(tool_name):
         push_error("[MCP Tool Registry] Function registration failed. Tool name '%s' must match '^[a-zA-Z0-9_-]{1,64}$'." % tool_name)
         return
-    var dynamic_tool = DynamicMCPTool.new(tool_name, desc, schema, target, metadata)
+    var dynamic_tool = DynamicMCPTool.new(tool_name, desc, schema, target, metadata, options)
     var replacing = available_tools.has(tool_name)
     available_tools[tool_name] = dynamic_tool
     if replacing:
         # Rebuild so the old manifest is not listed twice under the same name.
         _rebuild_manifests()
         return
-    cached_manifests.append(dynamic_tool.to_manifest())
+    cached_manifests.append(_get_duck_manifest(dynamic_tool))
     tools_changed.emit()
 
 func register_command_group(group: MCPCommandGroup) -> void:
@@ -152,45 +157,115 @@ func _get_duck_description(tool: Object) -> String:
         return tool.GetDescription()
     return "No description."
 
-func _get_duck_input_schema(tool: Object) -> Dictionary:
-    var schema: Dictionary = {}
-    if tool.has_method("get_input_schema"):
-        schema = tool.get_input_schema()
-    elif tool.has_method("GetInputSchema"):
-        schema = tool.GetInputSchema()
-    else:
-        return { "type": "object", "properties": {}, "required": [] }
-        
+## Calls the snake_case or PascalCase variant of an optional hook.
+func _call_duck(tool: Object, snake: String, pascal: String, fallback: Variant) -> Variant:
+    if tool.has_method(snake):
+        return tool.call(snake)
+    elif tool.has_method(pascal):
+        return tool.call(pascal)
+    return fallback
+
+## Guarantees a schema is an object schema (conformance requires "type": "object").
+func _normalize_object_schema(schema: Variant) -> Dictionary:
+    if not (schema is Dictionary):
+        schema = {}
     if schema.is_empty() or not schema.has("type"):
         var full_schema = { "type": "object", "properties": {}, "required": [] }
         full_schema.merge(schema, true)
         return full_schema
     return schema
 
+func _get_duck_input_schema(tool: Object) -> Dictionary:
+    return _normalize_object_schema(_call_duck(tool, "get_input_schema", "GetInputSchema", {}))
+
+func _get_duck_title(tool: Object) -> String:
+    return str(_call_duck(tool, "get_title", "GetTitle", ""))
+
+func _get_duck_annotations(tool: Object) -> Dictionary:
+    var annotations = _call_duck(tool, "get_annotations", "GetAnnotations", {})
+    return annotations if annotations is Dictionary else {}
+
+## Returns the normalized output schema, or {} when the tool has none.
+func _get_duck_output_schema(tool: Object) -> Dictionary:
+    var schema = _call_duck(tool, "get_output_schema", "GetOutputSchema", {})
+    if not (schema is Dictionary) or schema.is_empty():
+        return {}
+    return _normalize_object_schema(schema)
+
 func _get_duck_manifest(tool: Object) -> Dictionary:
-    if tool.has_method("to_manifest"):
-        return tool.to_manifest()
-    elif tool.has_method("ToManifest"):
-        return tool.ToManifest()
+    var manifest: Dictionary
+    if tool.has_method("to_manifest") or tool.has_method("ToManifest"):
+        manifest = _call_duck(tool, "to_manifest", "ToManifest", {}).duplicate()
+    else:
+        manifest = {
+            "name": _get_duck_tool_name(tool),
+            "description": _get_duck_description(tool),
+            "inputSchema": _get_duck_input_schema(tool)
+        }
+        var title = _get_duck_title(tool)
+        if title != "":
+            manifest["title"] = title
+        var annotations = _get_duck_annotations(tool)
+        if not annotations.is_empty():
+            manifest["annotations"] = annotations
+        var output_schema = _get_duck_output_schema(tool)
+        if not output_schema.is_empty():
+            manifest["outputSchema"] = output_schema
         
-    var manifest = {
-        "name": _get_duck_tool_name(tool),
-        "description": _get_duck_description(tool),
-        "inputSchema": _get_duck_input_schema(tool)
-    }
+        var meta = {}
+        if tool.has_method("get_tool_metadata"):
+            meta = tool.get_tool_metadata()
+        elif tool.has_method("GetToolMetadata"):
+            meta = tool.GetToolMetadata()
+        elif "tool_metadata" in tool:
+            meta = tool.tool_metadata
+            
+        if not meta.is_empty():
+            manifest["_meta"] = meta
     
-    var meta = {}
-    if tool.has_method("get_tool_metadata"):
-        meta = tool.get_tool_metadata()
-    elif tool.has_method("GetToolMetadata"):
-        meta = tool.GetToolMetadata()
-    elif "tool_metadata" in tool:
-        meta = tool.tool_metadata
-        
-    if not meta.is_empty():
-        manifest["_meta"] = meta
-        
+    # Normalize schemas even when the tool built its own manifest.
+    manifest["inputSchema"] = _normalize_object_schema(manifest.get("inputSchema", {}))
+    if manifest.has("outputSchema"):
+        if manifest["outputSchema"] is Dictionary and not manifest["outputSchema"].is_empty():
+            manifest["outputSchema"] = _normalize_object_schema(manifest["outputSchema"])
+        else:
+            manifest.erase("outputSchema")
     return manifest
+
+## Shapes a tool's result into a valid CallToolResult.
+## - Tools with an outputSchema may return plain data; it becomes structuredContent.
+## - structuredContent is mirrored as JSON text in content for older clients.
+## - A missing structuredContent on a tool with an outputSchema becomes an error result.
+func finalize_tool_result(tool: Object, result: Dictionary) -> Dictionary:
+    var output = result.duplicate()
+    var output_schema = _get_duck_output_schema(tool)
+    var is_error = output.get("isError", false) == true
+    var tool_name = _get_duck_tool_name(tool)
+    
+    if not output_schema.is_empty() and not is_error \
+            and not output.has("structuredContent") and not output.has("content"):
+        output = { "structuredContent": result.duplicate() }
+    
+    if output.has("structuredContent") and not output.has("content"):
+        output["content"] = [{ "type": "text", "text": JSON.stringify(output["structuredContent"]) }]
+    if not output.has("content"):
+        output["content"] = []
+    
+    if output_schema.is_empty() or is_error:
+        return output
+    
+    var structured = output.get("structuredContent")
+    if not (structured is Dictionary):
+        var msg = "Tool '%s' declares an outputSchema but returned no structuredContent object." % tool_name
+        push_error("[MCP Tool Registry] " + msg)
+        return { "isError": true, "content": [{ "type": "text", "text": msg }] }
+    
+    var required = output_schema.get("required", [])
+    if required is Array:
+        for key in required:
+            if not structured.has(key):
+                push_warning("[MCP Tool Registry] Tool '%s' structuredContent is missing required key '%s'." % [tool_name, key])
+    return output
 
 func execute_duck_tool(tool: Object, args: Dictionary) -> Dictionary:
     if tool.has_method("execute"):

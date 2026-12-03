@@ -20,6 +20,21 @@ public partial class CSharpToolExample : Node
         return "Returns details about the host OS and environment configuration using Godot's C# API.";
     }
 
+    // Optional: display name and behaviour hints (snake_case get_title / get_annotations also work).
+    public string GetTitle()
+    {
+        return "Get System Info";
+    }
+
+    public Dictionary GetAnnotations()
+    {
+        return new Dictionary
+        {
+            { "readOnlyHint", true },
+            { "openWorldHint", false }
+        };
+    }
+
     public Dictionary GetInputSchema()
     {
         // Must use Godot.Collections.Dictionary and Godot.Collections.Array exclusively.

@@ -82,6 +82,9 @@ The server utilizes a decoupled architecture routing requests to specialized reg
   * When declaring custom tools, ensure `get_input_schema()` returns a dictionary with `"type": "object"`.
   * The server provides safety fallback normalization on registry paths to guarantee conformance for empty or partial user-provided schemas.
   * Run the conformance suite locally with `./run_conformance_tests.sh` to ensure any changes are fully compliant before submitting.
+  * Give every new tool `annotations`. Tools that only read state must set `"readOnlyHint": true`; tools that delete or overwrite state must leave `destructiveHint` at its default (`true`).
+  * If a tool declares an `outputSchema`, every successful result must carry matching `structuredContent`.
+  * Keep `SUPPORTED_PROTOCOL_VERSIONS` in `mcp_protocol_handler.gd` in sync with features: only list a version once its MUST requirements are met.
 
 ### E. Optional MoldGodot Visuals (Never Redistribute)
 * **Constraint:** [Mold](https://dkliao.itch.io/mold) is a non-commercial, proprietary library. Its license forbids distributing its source, its examples, or anything derived from them.
@@ -103,6 +106,8 @@ Implementations must be organized precisely under the following structure inside
 ```text
 res://
 ├── run_conformance_tests.sh         # Headless conformance test runner bash script
+├── tests/
+│   └── spec_features_test.mjs       # SDK-client checks for newer spec features (run by the script above)
 ├── bin/                             # Optional repo-local Godot binary (git-ignored, tried first by the test runner)
 └── addons/
     └── mcp_server/
@@ -173,7 +178,19 @@ func get_input_schema() -> Dictionary:
 func execute(_args: Dictionary) -> Dictionary:
     return { "isError": true, "content": [{"type": "text", "text": "Not Implemented"}] }
 
+# Optional hooks (C# tools use GetTitle / GetAnnotations / GetOutputSchema).
+# Empty values are left out of the manifest.
+func get_title() -> String:
+    return ""
+
+func get_annotations() -> Dictionary:  # readOnlyHint, destructiveHint, idempotentHint, openWorldHint
+    return {}
+
+func get_output_schema() -> Dictionary:  # when set, execute() must return structuredContent (or plain data)
+    return {}
+
 func to_manifest() -> Dictionary:
+    # Adds title, annotations, outputSchema and _meta when non-empty.
     return {
         "name": get_tool_name(),
         "description": get_description(),
@@ -218,8 +235,9 @@ func to_manifest() -> Dictionary:
 
 ```gdscript
 # Tool Registration
-func register_function(tool_name: String, desc: String, schema: Dictionary, target: Callable, metadata: Dictionary = {}) -> void:
-    tool_registry.register_function(tool_name, desc, schema, target, metadata)
+# options: "title", "annotations", "outputSchema"
+func register_function(tool_name: String, desc: String, schema: Dictionary, target: Callable, metadata: Dictionary = {}, options: Dictionary = {}) -> void:
+    tool_registry.register_function(tool_name, desc, schema, target, metadata, options)
 
 # Resource Registration
 func register_dynamic_resource(uri: String, name: String, mime_type: String, desc: String, read_callback: Callable) -> void:

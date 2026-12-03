@@ -6,6 +6,13 @@ func get_tool_name() -> String:
 func get_description() -> String:
     return "Lists the active scene tree node hierarchy with strict depth-limiting, class filtering, and pagination."
 
+func get_title() -> String:
+    return "Get Scene Tree"
+
+func get_annotations() -> Dictionary:
+    # Only reads engine state; repeated calls have no side effects.
+    return { "readOnlyHint": true, "idempotentHint": true, "openWorldHint": false }
+
 func get_input_schema() -> Dictionary:
     return {
         "type": "object",

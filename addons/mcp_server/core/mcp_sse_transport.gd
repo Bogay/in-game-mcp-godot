@@ -1,8 +1,14 @@
 extends "res://addons/mcp_server/core/mcp_base_transport.gd"
 
+const ProtocolHandler = preload("res://addons/mcp_server/core/mcp_protocol_handler.gd")
+
 var tcp_server := TCPServer.new()
 var pending_http_clients: Array = []
+## Open SSE streams: session_id -> StreamPeerTCP (legacy and Streamable HTTP GET streams)
 var sse_sessions: Dictionary = {}
+## Streamable HTTP sessions issued by this server: session_id -> true
+var http_sessions: Dictionary = {}
+var _crypto := Crypto.new()
 
 func start(port: int, bind_address: String) -> bool:
     if tcp_server.is_listening():
@@ -25,6 +31,7 @@ func stop() -> void:
         var peer = sse_sessions[sid] as StreamPeerTCP
         peer.disconnect_from_host()
     sse_sessions.clear()
+    http_sessions.clear()
     print("[MCP SSE Transport] Stopped.")
 
 func poll() -> void:
@@ -41,7 +48,8 @@ func poll() -> void:
                 "path": "",
                 "session_id": "",
                 "host": "",
-                "origin": ""
+                "origin": "",
+                "protocol_version": ""
             })
             
     # 2. Poll and parse pending HTTP client request streams
@@ -70,30 +78,37 @@ func poll() -> void:
                 
         if client.header_parsed:
             if not _validate_host_and_origin(client):
-                var origin = client.get("origin", "*") as String
-                if origin == "":
-                    origin = "*"
-                var forbidden_resp = (
-                    "HTTP/1.1 403 Forbidden\r\n" +
-                    "Access-Control-Allow-Origin: " + origin + "\r\n" +
-                    "Access-Control-Allow-Headers: *\r\n" +
-                    "Access-Control-Allow-Methods: *\r\n" +
-                    "Access-Control-Expose-Headers: Mcp-Session-Id\r\n" +
-                    "Access-Control-Allow-Credentials: true\r\n" +
-                    "Content-Length: 9\r\n" +
-                    "Connection: close\r\n\r\n" +
-                    "Forbidden"
-                )
-                socket.put_data(forbidden_resp.to_utf8_buffer())
-                socket.disconnect_from_host()
+                _send_simple_response(socket, client, "403 Forbidden", "Forbidden")
                 continue
                 
             var is_options = (client.method == "OPTIONS")
             var is_get_sse = (client.method == "GET" and client.path.begins_with("/sse"))
             var is_post_msg = (client.method == "POST" and (client.path.begins_with("/message") or client.path.begins_with("/sse")))
+            var is_delete = (client.method == "DELETE" and client.path.begins_with("/sse"))
             
             if is_options:
                 _send_http_options_response(socket, client)
+                continue
+            elif not (is_get_sse or is_post_msg or is_delete):
+                _send_simple_response(socket, client, "404 Not Found", "Not Found")
+                continue
+            
+            # MCP-Protocol-Version header (2025-06-18+): reject versions we do not speak.
+            var header_version = client.protocol_version as String
+            if header_version != "" and not ProtocolHandler.is_supported_version(header_version):
+                _send_simple_response(socket, client, "400 Bad Request", "Unsupported MCP-Protocol-Version: " + header_version)
+                continue
+            
+            # Streamable HTTP: a session ID we never issued (or already closed) is a 404,
+            # which tells the client to start a new session with initialize.
+            var header_session = client.session_id as String
+            var is_streamable = not client.path.begins_with("/message")
+            if is_streamable and header_session != "" and not http_sessions.has(header_session):
+                _send_simple_response(socket, client, "404 Not Found", "Session not found")
+                continue
+            
+            if is_delete:
+                _handle_http_delete(socket, client)
                 continue
             elif is_get_sse:
                 _upgrade_to_sse(client)
@@ -104,24 +119,6 @@ func poll() -> void:
                     var body_str = body_bytes.get_string_from_utf8()
                     _handle_http_post_async(client, body_str)
                     continue
-            else:
-                var origin = client.get("origin", "*") as String
-                if origin == "":
-                    origin = "*"
-                var err_resp = (
-                    "HTTP/1.1 404 Not Found\r\n" +
-                    "Access-Control-Allow-Origin: " + origin + "\r\n" +
-                    "Access-Control-Allow-Headers: *\r\n" +
-                    "Access-Control-Allow-Methods: *\r\n" +
-                    "Access-Control-Expose-Headers: Mcp-Session-Id\r\n" +
-                    "Access-Control-Allow-Credentials: true\r\n" +
-                    "Content-Length: 9\r\n" +
-                    "Connection: close\r\n\r\n" +
-                    "Not Found"
-                )
-                socket.put_data(err_resp.to_utf8_buffer())
-                socket.disconnect_from_host()
-                continue
                     
         still_pending.append(client)
         
@@ -134,6 +131,9 @@ func poll() -> void:
         peer.poll()
         if peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
             active_sse[sid] = peer
+        elif not http_sessions.has(sid):
+            # A legacy SSE session lives exactly as long as its stream.
+            session_closed.emit(sid)
     sse_sessions = active_sse
 
 func _find_double_newline(buf: PackedByteArray) -> int:
@@ -165,6 +165,8 @@ func _parse_http_header(client: Dictionary, header_str: String) -> void:
                 client.host = val
             elif key == "origin":
                 client.origin = val
+            elif key == "mcp-protocol-version":
+                client.protocol_version = val
 
 func _send_http_options_response(socket: StreamPeerTCP, client: Dictionary) -> void:
     var origin = client.get("origin", "*") as String
@@ -173,7 +175,7 @@ func _send_http_options_response(socket: StreamPeerTCP, client: Dictionary) -> v
     var resp = (
         "HTTP/1.1 204 No Content\r\n" +
         "Access-Control-Allow-Origin: " + origin + "\r\n" +
-        "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
+        "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n" +
         "Access-Control-Allow-Headers: *\r\n" +
         "Access-Control-Expose-Headers: Mcp-Session-Id\r\n" +
         "Access-Control-Allow-Credentials: true\r\n" +
@@ -182,6 +184,44 @@ func _send_http_options_response(socket: StreamPeerTCP, client: Dictionary) -> v
     )
     socket.put_data(resp.to_utf8_buffer())
     socket.disconnect_from_host()
+
+## Writes a small plain-text response and closes the connection.
+func _send_simple_response(socket: StreamPeerTCP, client: Dictionary, status: String, body: String) -> void:
+    var origin = client.get("origin", "*") as String
+    if origin == "":
+        origin = "*"
+    var resp = (
+        "HTTP/1.1 " + status + "\r\n" +
+        "Content-Type: text/plain; charset=utf-8\r\n" +
+        "Access-Control-Allow-Origin: " + origin + "\r\n" +
+        "Access-Control-Allow-Headers: *\r\n" +
+        "Access-Control-Allow-Methods: *\r\n" +
+        "Access-Control-Expose-Headers: Mcp-Session-Id\r\n" +
+        "Access-Control-Allow-Credentials: true\r\n" +
+        "Content-Length: " + str(body.to_utf8_buffer().size()) + "\r\n" +
+        "Connection: close\r\n\r\n" +
+        body
+    )
+    socket.put_data(resp.to_utf8_buffer())
+    socket.disconnect_from_host()
+
+## Unguessable session ID (spec: MUST be globally unique and cryptographically secure).
+func _new_session_id() -> String:
+    return _crypto.generate_random_bytes(16).hex_encode()
+
+## Streamable HTTP: the client explicitly ends its session.
+func _handle_http_delete(socket: StreamPeerTCP, client: Dictionary) -> void:
+    var session_id = client.session_id as String
+    if session_id == "":
+        _send_simple_response(socket, client, "400 Bad Request", "Missing Mcp-Session-Id header")
+        return
+    http_sessions.erase(session_id)
+    if sse_sessions.has(session_id):
+        (sse_sessions[session_id] as StreamPeerTCP).disconnect_from_host()
+        sse_sessions.erase(session_id)
+    session_closed.emit(session_id)
+    _send_simple_response(socket, client, "200 OK", "")
+    print("[MCP SSE Transport] Session closed by client: ", session_id)
 
 func _get_session_id(client: Dictionary) -> String:
     var session_id = ""
@@ -203,7 +243,7 @@ func _upgrade_to_sse(client: Dictionary) -> void:
     var socket = client.socket as StreamPeerTCP
     var session_id = _get_session_id(client)
     if session_id == "":
-        session_id = str(randi() % 1000000)
+        session_id = _new_session_id()
         
     var origin = client.get("origin", "*") as String
     if origin == "":
@@ -242,19 +282,7 @@ func _handle_http_post_async(client: Dictionary, body_str: String) -> void:
         
     if is_legacy:
         if session_id == "" or not sse_sessions.has(session_id):
-            var err_resp = (
-                "HTTP/1.1 400 Bad Request\r\n" +
-                "Access-Control-Allow-Origin: " + origin + "\r\n" +
-                "Access-Control-Allow-Headers: *\r\n" +
-                "Access-Control-Allow-Methods: *\r\n" +
-                "Access-Control-Expose-Headers: Mcp-Session-Id\r\n" +
-                "Access-Control-Allow-Credentials: true\r\n" +
-                "Content-Length: 35\r\n" +
-                "Connection: close\r\n\r\n" +
-                "Missing or invalid SSE session_id\n"
-            )
-            socket.put_data(err_resp.to_utf8_buffer())
-            socket.disconnect_from_host()
+            _send_simple_response(socket, client, "400 Bad Request", "Missing or invalid SSE session_id\n")
             return
 
         # Respond immediately with 202 Accepted for legacy SSE POSTs
@@ -282,7 +310,8 @@ func _handle_http_post_async(client: Dictionary, body_str: String) -> void:
     else:
         # Streamable HTTP (unified endpoint POST to /sse)
         if session_id == "":
-            session_id = str(randi() % 1000000)
+            session_id = _new_session_id()
+            http_sessions[session_id] = true
             
         message_received.emit(
             session_id,

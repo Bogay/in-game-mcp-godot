@@ -1,18 +1,26 @@
 extends MCPTool
 class_name DynamicMCPTool
 
+## Keys accepted in the `options` Dictionary of register_function().
+const OPTION_KEYS: PackedStringArray = ["title", "annotations", "outputSchema"]
+
 var _tool_name: String
 var _description: String
 var _schema: Dictionary
 var _target: Callable
 var _metadata: Dictionary
+var _options: Dictionary
 
-func _init(p_tool_name: String, p_description: String, p_schema: Dictionary, p_target: Callable, p_metadata: Dictionary = {}) -> void:
+func _init(p_tool_name: String, p_description: String, p_schema: Dictionary, p_target: Callable, p_metadata: Dictionary = {}, p_options: Dictionary = {}) -> void:
     _tool_name = p_tool_name
     _description = p_description
     _schema = p_schema
     _target = p_target
     _metadata = p_metadata
+    _options = p_options
+    for key in p_options:
+        if not OPTION_KEYS.has(key):
+            push_warning("[MCP] Tool '%s': unknown option '%s' (expected one of %s)." % [p_tool_name, key, OPTION_KEYS])
 
 func get_tool_name() -> String:
     return _tool_name
@@ -22,6 +30,17 @@ func get_description() -> String:
 
 func get_tool_metadata() -> Dictionary:
     return _metadata
+
+func get_title() -> String:
+    return str(_options.get("title", ""))
+
+func get_annotations() -> Dictionary:
+    var annotations = _options.get("annotations", {})
+    return annotations if annotations is Dictionary else {}
+
+func get_output_schema() -> Dictionary:
+    var schema = _options.get("outputSchema", {})
+    return schema if schema is Dictionary else {}
 
 func get_input_schema() -> Dictionary:
     if _schema.is_empty() or not _schema.has("type"):

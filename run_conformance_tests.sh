@@ -42,6 +42,14 @@ echo "Running Model Context Protocol conformance tests..."
 npx conformance server --url http://127.0.0.1:9090/sse
 TEST_EXIT_CODE=$?
 
+# Run checks for newer spec features the conformance suite does not cover yet
+echo "Running spec feature checks..."
+node tests/spec_features_test.mjs http://127.0.0.1:9090/sse
+FEATURE_EXIT_CODE=$?
+if [ $TEST_EXIT_CODE -eq 0 ]; then
+    TEST_EXIT_CODE=$FEATURE_EXIT_CODE
+fi
+
 if [ $TEST_EXIT_CODE -ne 0 ]; then
     echo "=================== GODOT SERVER LOGS ==================="
     cat godot_test_run.log

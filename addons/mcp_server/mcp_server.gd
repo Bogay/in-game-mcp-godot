@@ -149,6 +149,8 @@ func start_server() -> bool:
             responder.call(response_text)
     )
     
+    active_transport.session_closed.connect(protocol_handler.close_session)
+    
     var success = active_transport.start(port, bind_address)
     if not success:
         active_transport = null
@@ -164,7 +166,7 @@ func stop_server() -> void:
         active_transport.stop()
         active_transport = null
         
-    protocol_handler.handshake_states.clear()
+    protocol_handler.reset_sessions()
     print("[MCP Server] Server stopped.")
 
 # --- Tool Registration (Delegates to Tool Registry) ---
@@ -181,9 +183,11 @@ func unregister_tool(tool: Object) -> void:
 func unregister_tool_name(tool_name: String) -> void:
     tool_registry.unregister_tool_name(tool_name)
 
-## Thin wrapper registry for lambdas and inline functions
-func register_function(tool_name: String, desc: String, schema: Dictionary, target: Callable, metadata: Dictionary = {}) -> void:
-    tool_registry.register_function(tool_name, desc, schema, target, metadata)
+## Thin wrapper registry for lambdas and inline functions.
+## options: optional "title" (String), "annotations" (Dictionary with readOnlyHint,
+## destructiveHint, idempotentHint, openWorldHint) and "outputSchema" (Dictionary).
+func register_function(tool_name: String, desc: String, schema: Dictionary, target: Callable, metadata: Dictionary = {}, options: Dictionary = {}) -> void:
+    tool_registry.register_function(tool_name, desc, schema, target, metadata, options)
 
 ## Registers all child tools found within an MCPCommandGroup
 func register_command_group(group: MCPCommandGroup) -> void:

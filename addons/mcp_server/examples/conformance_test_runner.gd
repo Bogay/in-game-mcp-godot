@@ -9,7 +9,68 @@ func _ready() -> void:
     # 2. Register all conformance mock tools
     _register_conformance_tools()
     
+    # 3. Fixtures for tests/spec_features_test.mjs (2025-06-18+ features)
+    _register_spec_feature_tools()
+    
     print("[Conformance Runner] Ready. Waiting for conformance tests to connect on port %d..." % MCPServer.port)
+
+func _register_spec_feature_tools() -> void:
+    # Static MCPTool with title, annotations and outputSchema (to_manifest path)
+    var metrics_tool = load("res://addons/mcp_server/tools/tool_get_metrics.gd").new()
+    add_child(metrics_tool)
+    MCPServer.register_tool(metrics_tool)
+    
+    # Lambda returning plain data; the registry wraps it as structuredContent
+    MCPServer.register_function(
+        "test_structured_plain",
+        "Returns plain data that becomes structuredContent.",
+        {},
+        func(_args: Dictionary) -> Dictionary:
+            return { "x": 1.5, "y": -2.0 },
+        {},
+        {
+            "title": "Structured Plain",
+            "annotations": { "readOnlyHint": true },
+            "outputSchema": {
+                "type": "object",
+                "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+                "required": ["x", "y"]
+            }
+        }
+    )
+    
+    # Lambda that declares an outputSchema but forgets structuredContent
+    MCPServer.register_function(
+        "test_structured_missing",
+        "Declares an outputSchema but only returns text.",
+        {},
+        func(_args: Dictionary) -> Dictionary:
+            return { "content": [{ "type": "text", "text": "oops" }] },
+        {},
+        { "outputSchema": { "properties": { "value": { "type": "number" } } } }
+    )
+    
+    # Duck-typed tool inside a command group (ProxyMCPTool forwarding path)
+    var group = MCPCommandGroup.new()
+    group.prefix = "grp_"
+    add_child(group)
+    group.add_child(DuckAnnotatedTool.new())
+    MCPServer.register_command_group(group)
+
+# Not an MCPTool: only duck-typed PascalCase hooks, like a C# node would expose.
+class DuckAnnotatedTool extends Node:
+    func GetToolName() -> String:
+        return "duck_tool"
+    func GetDescription() -> String:
+        return "Duck-typed tool with hints."
+    func GetTitle() -> String:
+        return "Duck Tool"
+    func GetAnnotations() -> Dictionary:
+        return { "destructiveHint": true }
+    func GetOutputSchema() -> Dictionary:
+        return { "type": "object", "properties": { "ok": { "type": "boolean" } }, "required": ["ok"] }
+    func Execute(_args: Dictionary) -> Dictionary:
+        return { "structuredContent": { "ok": true } }
 
 func _register_conformance_tools() -> void:
     # A. Simple Text

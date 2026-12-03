@@ -57,6 +57,7 @@ func poll() -> void:
             active_peers.append(peer)
         else:
             print("[MCP WebSocket Transport] Client connection closed.")
+            session_closed.emit(str(peer.get_instance_id()))
             
     connected_peers = active_peers
 

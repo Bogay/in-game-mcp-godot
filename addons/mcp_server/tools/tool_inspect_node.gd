@@ -6,6 +6,13 @@ func get_tool_name() -> String:
 func get_description() -> String:
     return "Inspects the runtime state, groups, and properties of a specific Node in the scene tree."
 
+func get_title() -> String:
+    return "Inspect Node"
+
+func get_annotations() -> Dictionary:
+    # Only reads engine state; repeated calls have no side effects.
+    return { "readOnlyHint": true, "idempotentHint": true, "openWorldHint": false }
+
 func get_input_schema() -> Dictionary:
     return {
         "type": "object",

@@ -34,12 +34,47 @@ func _ready() -> void:
             },
             "required": ["item_id"]
         },
-        _on_spawn_item # Can point to a method or pass a direct lambda: func(args): ...
+        _on_spawn_item, # Can point to a method or pass a direct lambda: func(args): ...
+        {}, # metadata (sent as _meta, e.g. MCP App links)
+        {
+            # Optional display name and behaviour hints for the client.
+            "title": "Spawn Item",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false, # adds to the world, never removes
+                "idempotentHint": false,  # calling twice spawns twice
+                "openWorldHint": false    # only touches this game
+            }
+        }
+    )
+    
+    # 2b. Structured output: declare an outputSchema and return plain data.
+    # The registry wraps it as structuredContent and adds a JSON text copy
+    # in content for clients that do not read structured results.
+    MCPServer.register_function(
+        "get_player_position",
+        "Returns the player's position in world units.",
+        { "type": "object", "properties": {} },
+        func(_args: Dictionary) -> Dictionary:
+            return { "x": 120.0, "y": 64.0 },
+        {},
+        {
+            "title": "Get Player Position",
+            "annotations": { "readOnlyHint": true },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "number" },
+                    "y": { "type": "number" }
+                },
+                "required": ["x", "y"]
+            }
+        }
     )
     
     # 3. Register a command group to group tools under a common prefix namespace
     var admin_group = MCPCommandGroup.new()
-    admin_group.prefix = "admin/"
+    admin_group.prefix = "admin_" # tool names must match ^[a-zA-Z0-9_-]{1,64}$
     admin_group.description = "Administrator and debugging controls."
     add_child(admin_group)
     
@@ -47,7 +82,7 @@ func _ready() -> void:
     var restart_tool = RestartGameTool.new()
     admin_group.add_child(restart_tool)
     
-    # Registering the group will register 'restart_tool' under the name "admin/restart_game"
+    # Registering the group will register 'restart_tool' under the name "admin_restart_game"
     MCPServer.register_command_group(admin_group)
     
     # 4. Register a dynamic resource demonstrating state observation
@@ -100,6 +135,10 @@ class RestartGameTool extends MCPTool:
         
     func get_description() -> String:
         return "Reboots the current scene tree to its initial state."
+        
+    func get_annotations() -> Dictionary:
+        # Throws away the current game state, so clients should confirm first.
+        return { "destructiveHint": true, "idempotentHint": true }
         
     func execute(_args: Dictionary) -> Dictionary:
         # Execution Rule: Defer scene reloading to avoid mid-frame errors
