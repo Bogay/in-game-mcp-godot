@@ -13,6 +13,8 @@ signal resources_changed()
 @export var bind_address: String = "127.0.0.1"
 @export var allowed_hosts: PackedStringArray = ["localhost", "127.0.0.1", "[::1]", "::1"]
 @export var auto_start: bool = true
+## In Web exports, expose tools via WebMCP (document.modelContext) instead of a network transport.
+@export var webmcp: bool = true
 @export var conformance_mode: bool = false:
     set(val):
         conformance_mode = val
@@ -25,12 +27,14 @@ const MCPResourceRegistryClass = preload("res://addons/mcp_server/core/mcp_resou
 const MCPProtocolHandlerClass = preload("res://addons/mcp_server/core/mcp_protocol_handler.gd")
 const MCPWebSocketTransportClass = preload("res://addons/mcp_server/core/mcp_websocket_transport.gd")
 const MCPSSETransportClass = preload("res://addons/mcp_server/core/mcp_sse_transport.gd")
+const MCPWebMCPBridgeClass = preload("res://addons/mcp_server/core/mcp_webmcp_bridge.gd")
 
 ## Core Sub-components
 var tool_registry = MCPToolRegistryClass.new()
 var resource_registry = MCPResourceRegistryClass.new()
 var protocol_handler = MCPProtocolHandlerClass.new(tool_registry, resource_registry)
 var active_transport: RefCounted
+var webmcp_bridge: RefCounted
 
 ## Backwards compatibility accessors for external tools and scenes
 var available_tools: Dictionary:
@@ -124,6 +128,11 @@ func _process(_delta: float) -> void:
 
 ## Starts the active transport and begins listening for incoming client connections.
 func start_server() -> bool:
+    if OS.has_feature("web") and webmcp:
+        if webmcp_bridge == null:
+            webmcp_bridge = MCPWebMCPBridgeClass.new(tool_registry, protocol_handler)
+            return await webmcp_bridge.start()
+        return true
     if active_transport:
         return true
         
@@ -148,6 +157,9 @@ func start_server() -> bool:
 
 ## Stops the active transport and shuts down all active client connections.
 func stop_server() -> void:
+    if webmcp_bridge:
+        webmcp_bridge.stop()
+        webmcp_bridge = null
     if active_transport:
         active_transport.stop()
         active_transport = null
