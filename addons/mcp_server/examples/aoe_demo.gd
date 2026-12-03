@@ -154,11 +154,16 @@ func _ready() -> void:
 	_register_rts_mcp_tools()
 	_register_rts_events()
 	_register_game_wide_tools()
+	MCPServer.register_skill_directory(SKILL_DIR, SKILL_PREFIX)
 	MCPServer.instructions = INSTRUCTIONS
 	
 	_log_message("System: RTS Game initialized. Port 9090 is active.")
 
-const INSTRUCTIONS = "You control player 1 (or 2) in a real-time strategy game; player 0 is the human. Call aoe_get_game_state first for unit, building and resource ids. Call aoe_command_units, aoe_spawn_unit and aoe_place_building as tasks to learn when units arrive, finish training or finish a building. Read what happened since your last turn with poll_game_events (filter with arguments { \"owner\": <your player> })."
+const INSTRUCTIONS = "You control player 1 (or 2) in a real-time strategy game; player 0 is the human. Call aoe_get_game_state first for unit, building and resource ids. Call aoe_command_units, aoe_spawn_unit and aoe_place_building as tasks to learn when units arrive, finish training or finish a building. Read what happened since your last turn with poll_game_events (filter with arguments { \"owner\": <your player> }). Strategy: skill://aoe-demo/aoe-strategy/SKILL.md."
+
+## Strategy notes as an Agent Skill, served as skill:// resources.
+const SKILL_DIR = "res://addons/mcp_server/examples/skills/aoe-strategy"
+const SKILL_PREFIX = "aoe-demo"
 
 ## Event types this scene offers (io.modelcontextprotocol/events and poll_game_events).
 const RTS_EVENTS := ["aoe.unit_trained", "aoe.building_completed", "aoe.entity_destroyed", "aoe.order_failed"]
@@ -177,6 +182,7 @@ func _exit_tree() -> void:
 		MCPServer.unregister_tool_name(tool_name)
 	for event_name in RTS_EVENTS:
 		MCPServer.unregister_event(event_name)
+	MCPServer.unregister_skill(SKILL_PREFIX + "/aoe-strategy")
 	_log_message("System: RTS Game tools unregistered.")
 
 func _spawn_initial_resources() -> void:

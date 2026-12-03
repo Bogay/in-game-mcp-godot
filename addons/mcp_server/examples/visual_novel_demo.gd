@@ -32,30 +32,14 @@ const MAX_PAGE_SIZE = 20
 const NODE_URI_PREFIX = "vn://node/"
 const NODE_URI_TEMPLATE = "vn://node/{id}"
 const CHARACTERS_URI = "vn://characters"
-const INSTRUCTIONS = "You co-write a visual novel. Call vn_get_current to see where the reader is, vn_list_nodes to find missing_targets, and read vn://writing-guide before vn_write_node. Read any node as vn://node/<id>. Let your user pick the path with vn_ask_reader, or follow the in-game reader with vn_wait_for_reader."
-const GUIDE_URI = "vn://writing-guide"
+const INSTRUCTIONS = "You co-write a visual novel. Call vn_get_current to see where the reader is, vn_list_nodes to find missing_targets, and read the writing skill skill://gull-point/vn-writing/SKILL.md before vn_write_node. Read any node as vn://node/<id>. Let your user pick the path with vn_ask_reader, or follow the in-game reader with vn_wait_for_reader."
 const TOOL_NAMES = ["vn_get_current", "vn_choose", "vn_list_nodes", "vn_write_node", "vn_add_choice", "vn_add_character", "vn_jump",
     "vn_ask_reader", "vn_wait_for_reader"]
 const MAX_WAIT_SECONDS = 120
 
-const WRITING_GUIDE = """# Writing guide for The Dark Lamp at Gull Point
-
-Setting: a small fishing village on a stormy night. The lighthouse lamp went dark
-because someone took the lens. Tone: quiet, cozy mystery. No gore.
-
-Rules:
-- Node ids use lowercase letters, digits and underscores (max 40 chars).
-- Text is at most 400 characters. Keep each node to one beat of the scene.
-- A node has 0-4 choices. A node with 0 choices is an ending.
-- A choice may point at a node that does not exist yet. Players see it as
-  "not written yet" until you write that node.
-- You cannot overwrite seed nodes. You can add choices to them with vn_add_choice.
-- Choices can set a flag (set_flag) or need a flag (require_flag).
-- Speakers must be a character id from vn://characters. Add new ones with vn_add_character.
-
-Workflow: call vn_list_nodes to see missing_targets, read the nodes around them,
-then write the missing node with vn_write_node.
-"""
+## The writing guide is an Agent Skill (skills/vn-writing/SKILL.md), served as a resource.
+const SKILL_DIR = "res://addons/mcp_server/examples/skills/vn-writing"
+const SKILL_PREFIX = "gull-point"
 
 # --- Story State ---
 var characters: Dictionary = {
@@ -110,7 +94,7 @@ func _exit_tree() -> void:
     for tool_name in TOOL_NAMES:
         MCPServer.unregister_tool_name(tool_name)
     MCPServer.unregister_resource_uri(CHARACTERS_URI)
-    MCPServer.unregister_resource_uri(GUIDE_URI)
+    MCPServer.unregister_skill(SKILL_PREFIX + "/vn-writing")
     MCPServer.unregister_resource_template(NODE_URI_TEMPLATE)
     if MCPServer.instructions == INSTRUCTIONS:
         MCPServer.instructions = ""
@@ -311,7 +295,7 @@ func _register_mcp_capabilities() -> void:
     )
     MCPServer.register_function(
         "vn_write_node",
-        "Writes a new story node, or rewrites one the AI wrote before. Seed nodes cannot be overwritten. Read vn://writing-guide first. Read the node back as vn://node/<id>.",
+        "Writes a new story node, or rewrites one the AI wrote before. Seed nodes cannot be overwritten. Read skill://gull-point/vn-writing/SKILL.md first. Read the node back as vn://node/<id>.",
         {
             "type": "object",
             "properties": {
@@ -437,14 +421,7 @@ func _register_mcp_capabilities() -> void:
         }
     )
 
-    MCPServer.register_dynamic_resource(
-        GUIDE_URI,
-        "Writing Guide",
-        "text/markdown",
-        "Tone, rules and limits for writing new story nodes.",
-        func() -> String:
-            return WRITING_GUIDE
-    )
+    MCPServer.register_skill_directory(SKILL_DIR, SKILL_PREFIX)
     MCPServer.register_dynamic_resource(
         CHARACTERS_URI,
         "Characters",

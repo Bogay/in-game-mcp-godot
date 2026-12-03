@@ -19,6 +19,8 @@ func _ready() -> void:
     _register_task_extension_fixtures()
     # 5. Game-wide tools (screenshot, input, time, logs, exposed members, events)
     _register_game_tool_fixtures()
+    # 6. Agent Skills (skill:// resources, skills/list, skills/get, resources/directory/read)
+    _register_skill_fixtures()
     
     print("[Conformance Runner] Ready. Waiting for conformance tests to connect on port %d..." % MCPServer.port)
 
@@ -578,6 +580,21 @@ func _register_game_tool_fixtures() -> void:
             push_warning("fixture warning " + str(args["marker"]))
             push_error("fixture error " + str(args["marker"]))
             return _text("logged"))
+
+# --- Skills ---
+
+func _register_skill_fixtures() -> void:
+    # First, so skill scenarios that pick the first skill get one with a subfolder.
+    MCPServer.register_skill_directory("res://addons/mcp_server/skills/godot-playtest")
+    MCPServer.register_skill("fixtures", {
+        "SKILL.md": "---\nname: memory-skill\ndescription: \"Built in memory: no folder needed.\"\nmetadata:\n  origin: fixture\n---\n# Memory skill\nSee notes/a.txt.\n",
+        "notes/a.txt": "alpha\n",
+        "notes/deeper/b.json": "{\"b\": 1}\n",
+    })
+    MCPServer.register_dynamic_skill("fixtures", func() -> Dictionary:
+        return { "SKILL.md": "---\nname: live-counter\ndescription: Shows fixture://counter, built on every read.\n---\nCounter: %d\n" % _counter })
+    # Refused: the name breaks the Agent Skills naming rules.
+    MCPServer.register_skill("fixtures", { "SKILL.md": "---\nname: Bad_Name\ndescription: never served\n---\n" })
 
 func _clone_dynamic_tool(tool: DynamicMCPTool) -> DynamicMCPTool:
     return DynamicMCPTool.new(tool._tool_name, tool._description, tool._schema, tool._target, tool._metadata, tool._options)

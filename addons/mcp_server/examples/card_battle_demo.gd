@@ -116,11 +116,15 @@ func _ready() -> void:
         mold_skin.setup(self)
     MCPServer.tool_called.connect(_on_mcp_tool_called)
     _register_static_mcp_capabilities()
+    MCPServer.register_skill_directory(SKILL_DIR, SKILL_PREFIX)
     MCPServer.instructions = INSTRUCTIONS
     _log_message("System: Lantern Duel ready. Connect an MCP client and call cards_get_state.")
     _start_run()
 
-const INSTRUCTIONS = "You play a turn-based card battle. Call cards_get_state first: it lists the phase and which tools that phase allows (the tool list changes with the phase). Read cards://catalog for card effects."
+const INSTRUCTIONS = "You play a turn-based card battle. Call cards_get_state first: it lists the phase and which tools that phase allows (the tool list changes with the phase). Read cards://catalog for card effects, and the tactics skill skill://lantern-duel/card-battle-tactics/SKILL.md."
+## Strategy notes as an Agent Skill, served as skill:// resources.
+const SKILL_DIR = "res://addons/mcp_server/examples/skills/card-battle-tactics"
+const SKILL_PREFIX = "lantern-duel"
 
 func _exit_tree() -> void:
     if MCPServer.instructions == INSTRUCTIONS:
@@ -129,6 +133,7 @@ func _exit_tree() -> void:
         MCPServer.unregister_tool_name(tool_name)
     for uri in [UI_URI, CATALOG_URI, DECK_URI]:
         MCPServer.unregister_resource_uri(uri)
+    MCPServer.unregister_skill(SKILL_PREFIX + "/card-battle-tactics")
 
 # --- Game Rules ---
 func _start_run() -> void:
