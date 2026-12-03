@@ -17,6 +17,8 @@ var _header_token_regex := RegEx.create_from_string("^[!#$%&'*+\\-.^_`|~0-9A-Za-
 
 # Nested ProxyMCPTool helper: renames a duck-typed tool (command group prefix)
 # and forwards every optional hook in snake_case or PascalCase.
+# Its static helpers are the one place that calls into user objects, which may be
+# GDScript, C# or GDExtension (Rust, C++) classes: they are found by method name only.
 class ProxyMCPTool extends MCPTool:
     var _base_tool: Object
     var _custom_name: String
@@ -26,11 +28,55 @@ class ProxyMCPTool extends MCPTool:
         _custom_name = custom_name
         
     func _forward(snake: String, pascal: String, fallback: Variant) -> Variant:
-        if _base_tool.has_method(snake):
-            return _base_tool.call(snake)
-        elif _base_tool.has_method(pascal):
-            return _base_tool.call(pascal)
+        return ProxyMCPTool.duck_call(_base_tool, snake, pascal, fallback)
+    
+    ## Calls the snake_case or PascalCase hook. Returns `fallback` when there is none, and
+    ## also (with an error) when the hook returns another type than `fallback` has.
+    static func duck_call(obj: Object, snake: String, pascal: String, fallback: Variant) -> Variant:
+        var method := snake if obj.has_method(snake) else (pascal if obj.has_method(pascal) else "")
+        if method == "":
+            return fallback
+        return checked(obj.call(method), fallback, obj, method)
+    
+    ## `value` when it has the type of `fallback` (StringName counts as String), else `fallback`.
+    static func checked(value: Variant, fallback: Variant, obj: Object, method: String) -> Variant:
+        if typeof(value) == typeof(fallback):
+            return value
+        if fallback is String and value is StringName:
+            return String(value)
+        report_once(obj, method, "%s.%s() returned %s, expected %s. Using the default." % [describe(obj), method, type_string(typeof(value)), type_string(typeof(fallback))])
         return fallback
+    
+    static var _reported := {}
+    
+    ## push_error once per object and hook: manifests are rebuilt on every registry change.
+    static func report_once(obj: Object, method: String, message: String) -> void:
+        var key := "%d:%s" % [obj.get_instance_id(), method]
+        if not _reported.has(key):
+            _reported[key] = true
+            push_error("[MCP] " + message)
+    
+    ## Script file for script classes, the class name for GDExtension and engine classes.
+    static func describe(obj: Object) -> String:
+        var script = obj.get_script()
+        if script is Script and script.resource_path != "":
+            return script.resource_path.get_file()
+        return obj.get_class()
+    
+    ## Runs execute/Execute. A returned Signal is awaited (GDExtension tools finish later
+    ## by emitting it with one Dictionary). Anything but a Dictionary becomes a tool error.
+    static func run_execute(obj: Object, args: Dictionary) -> Dictionary:
+        var method := "execute" if obj.has_method("execute") else ("Execute" if obj.has_method("Execute") else "")
+        if method == "":
+            return { "isError": true, "content": [{"type": "text", "text": "Not Implemented"}] }
+        var result = await obj.callv(method, [args])
+        if result is Signal:
+            result = await result
+        if result is Dictionary:
+            return result
+        var msg := "Tool %s.%s() returned %s instead of a Dictionary." % [describe(obj), method, type_string(typeof(result))]
+        push_error("[MCP] " + msg)
+        return { "isError": true, "content": [{"type": "text", "text": msg}] }
         
     func get_tool_name() -> String:
         return _custom_name
@@ -60,13 +106,7 @@ class ProxyMCPTool extends MCPTool:
         return _forward("get_icons", "GetIcons", [])
         
     func execute(args: Dictionary) -> Dictionary:
-        if _base_tool.has_method("execute"):
-            @warning_ignore("redundant_await")
-            return await _base_tool.execute(args)
-        elif _base_tool.has_method("Execute"):
-            @warning_ignore("redundant_await")
-            return await _base_tool.Execute(args)
-        return { "isError": true, "content": [{"type": "text", "text": "Not Implemented"}] }
+        return await ProxyMCPTool.run_execute(_base_tool, args)
 
 func _init() -> void:
     _tool_name_regex = RegEx.new()
@@ -118,13 +158,26 @@ func register_function(tool_name: String, desc: String, schema: Dictionary, targ
     cached_manifests.append(_get_duck_manifest(dynamic_tool))
     tools_changed.emit()
 
-func register_command_group(group: MCPCommandGroup) -> void:
+## Tools of a command group: MCPCommandGroup, or any object with get_tools()/GetTools()
+## returning an Array of tools and an optional prefix (property or get_prefix()/GetPrefix()).
+func _group_tools(group: Object) -> Array:
+    var tools = _call_duck(group, "get_tools", "GetTools", [])
+    return tools.filter(func(t): return t is Object and is_instance_valid(t))
+
+func _group_prefix(group: Object) -> String:
+    for property in ["prefix", "Prefix"]:
+        if property in group:
+            return str(group.get(property))
+    return str(_call_duck(group, "get_prefix", "GetPrefix", ""))
+
+func register_command_group(group: Object) -> void:
     if not group:
         return
-    for tool in group.get_tools():
+    var prefix := _group_prefix(group)
+    for tool in _group_tools(group):
         var tool_name = _get_duck_tool_name(tool)
-        if group.prefix != "":
-            tool_name = group.prefix + tool_name
+        if prefix != "":
+            tool_name = prefix + tool_name
         if not _validate_tool_name(tool_name):
             push_error("[MCP Tool Registry] Command group tool registration failed. Tool name '%s' must match '^[a-zA-Z0-9_-]{1,64}$'." % tool_name)
             continue
@@ -134,14 +187,15 @@ func register_command_group(group: MCPCommandGroup) -> void:
         available_tools[tool_name] = proxy
     _rebuild_manifests()
 
-func unregister_command_group(group: MCPCommandGroup) -> void:
+func unregister_command_group(group: Object) -> void:
     if not group:
         return
     var changed := false
-    for tool in group.get_tools():
+    var prefix := _group_prefix(group)
+    for tool in _group_tools(group):
         var tool_name = _get_duck_tool_name(tool)
-        if group.prefix != "":
-            tool_name = group.prefix + tool_name
+        if prefix != "":
+            tool_name = prefix + tool_name
         if available_tools.has(tool_name):
             available_tools.erase(tool_name)
             changed = true
@@ -223,26 +277,14 @@ func _rebuild_manifests() -> void:
     tools_changed.emit()
 
 func _get_duck_tool_name(tool: Object) -> String:
-    if tool.has_method("get_tool_name"):
-        return tool.get_tool_name()
-    elif tool.has_method("GetToolName"):
-        return tool.GetToolName()
-    return "unnamed_tool"
+    return _call_duck(tool, "get_tool_name", "GetToolName", "unnamed_tool")
 
 func _get_duck_description(tool: Object) -> String:
-    if tool.has_method("get_description"):
-        return tool.get_description()
-    elif tool.has_method("GetDescription"):
-        return tool.GetDescription()
-    return "No description."
+    return _call_duck(tool, "get_description", "GetDescription", "No description.")
 
-## Calls the snake_case or PascalCase variant of an optional hook.
+## Calls the snake_case or PascalCase variant of an optional hook (type-checked).
 func _call_duck(tool: Object, snake: String, pascal: String, fallback: Variant) -> Variant:
-    if tool.has_method(snake):
-        return tool.call(snake)
-    elif tool.has_method(pascal):
-        return tool.call(pascal)
-    return fallback
+    return ProxyMCPTool.duck_call(tool, snake, pascal, fallback)
 
 ## Guarantees a schema is an object schema (conformance requires "type": "object").
 func _normalize_object_schema(schema: Variant) -> Dictionary:
@@ -258,11 +300,10 @@ func _get_duck_input_schema(tool: Object) -> Dictionary:
     return _normalize_object_schema(_call_duck(tool, "get_input_schema", "GetInputSchema", {}))
 
 func _get_duck_title(tool: Object) -> String:
-    return str(_call_duck(tool, "get_title", "GetTitle", ""))
+    return _call_duck(tool, "get_title", "GetTitle", "")
 
 func _get_duck_annotations(tool: Object) -> Dictionary:
-    var annotations = _call_duck(tool, "get_annotations", "GetAnnotations", {})
-    return annotations if annotations is Dictionary else {}
+    return _call_duck(tool, "get_annotations", "GetAnnotations", {})
 
 ## Returns the normalized output schema, or {} when the tool has none.
 func _get_duck_output_schema(tool: Object) -> Dictionary:
@@ -275,7 +316,7 @@ const TASK_SUPPORT_VALUES: PackedStringArray = ["forbidden", "optional", "requir
 
 ## "forbidden", "optional" or "required". Unknown values fall back to "forbidden".
 func get_task_support(tool: Object) -> String:
-    var value = str(_call_duck(tool, "get_task_support", "GetTaskSupport", "forbidden"))
+    var value: String = _call_duck(tool, "get_task_support", "GetTaskSupport", "forbidden")
     if not TASK_SUPPORT_VALUES.has(value):
         push_warning("[MCP Tool Registry] Tool '%s': invalid taskSupport '%s', using 'forbidden'." % [_get_duck_tool_name(tool), value])
         return "forbidden"
@@ -285,6 +326,8 @@ func _get_duck_manifest(tool: Object) -> Dictionary:
     var manifest: Dictionary
     if tool.has_method("to_manifest") or tool.has_method("ToManifest"):
         manifest = _call_duck(tool, "to_manifest", "ToManifest", {}).duplicate()
+        if not manifest.has("name"):
+            manifest["name"] = _get_duck_tool_name(tool)
     else:
         manifest = {
             "name": _get_duck_tool_name(tool),
@@ -308,11 +351,9 @@ func _get_duck_manifest(tool: Object) -> Dictionary:
             manifest["icons"] = icons
         
         var meta = {}
-        if tool.has_method("get_tool_metadata"):
-            meta = tool.get_tool_metadata()
-        elif tool.has_method("GetToolMetadata"):
-            meta = tool.GetToolMetadata()
-        elif "tool_metadata" in tool:
+        if tool.has_method("get_tool_metadata") or tool.has_method("GetToolMetadata"):
+            meta = _call_duck(tool, "get_tool_metadata", "GetToolMetadata", {})
+        elif "tool_metadata" in tool and tool.tool_metadata is Dictionary:
             meta = tool.tool_metadata
             
         if not meta.is_empty():
@@ -370,10 +411,4 @@ func finalize_tool_result(tool: Object, result: Dictionary) -> Dictionary:
     return output
 
 func execute_duck_tool(tool: Object, args: Dictionary) -> Dictionary:
-    if tool.has_method("execute"):
-        @warning_ignore("redundant_await")
-        return await tool.execute(args)
-    elif tool.has_method("Execute"):
-        @warning_ignore("redundant_await")
-        return await tool.Execute(args)
-    return { "isError": true, "content": [{"type": "text", "text": "Not Implemented"}] }
+    return await ProxyMCPTool.run_execute(tool, args)

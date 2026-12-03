@@ -29,6 +29,7 @@ class TemplateEntry extends RefCounted:
     var regex: RegEx
 
 const DynamicMCPResourceClass = preload("res://addons/mcp_server/dynamic_mcp_resource.gd")
+const ToolRegistry = preload("res://addons/mcp_server/core/mcp_tool_registry.gd")
 
 func register_resource(resource: Object) -> void:
     if not resource:
@@ -39,6 +40,9 @@ func register_resource(resource: Object) -> void:
         return
         
     var uri = _get_duck_uri(resource)
+    if uri == "":
+        push_error("[MCP Resource Registry] Resource %s has an empty URI." % resource.get_class())
+        return
     available_resources[uri] = resource
     _rebuild_manifests()
 
@@ -179,39 +183,36 @@ func _rebuild_manifests() -> void:
         cached_template_manifests.append(manifest)
     resources_changed.emit()
 
+## Calls the snake_case or PascalCase hook of a duck-typed resource (GDScript, C# or
+## GDExtension). Wrong return types fall back to `fallback` with an error.
+func _duck(resource: Object, snake: String, pascal: String, fallback: Variant) -> Variant:
+    var method := snake if resource.has_method(snake) else (pascal if resource.has_method(pascal) else "")
+    if method == "":
+        return fallback
+    var value = resource.call(method)
+    if typeof(value) == typeof(fallback):
+        return value
+    if fallback is String and value is StringName:
+        return String(value)
+    ToolRegistry.ProxyMCPTool.report_once(resource, method, "%s.%s() returned %s, expected %s. Using the default." % [ToolRegistry.ProxyMCPTool.describe(resource), method, type_string(typeof(value)), type_string(typeof(fallback))])
+    return fallback
+
 func _get_duck_uri(resource: Object) -> String:
-    if resource.has_method("get_uri"):
-        return resource.get_uri()
-    elif resource.has_method("GetUri"):
-        return resource.GetUri()
-    return ""
+    return _duck(resource, "get_uri", "GetUri", "")
 
 func _get_duck_name(resource: Object) -> String:
-    if resource.has_method("get_name"):
-        return resource.get_name()
-    elif resource.has_method("GetName"):
-        return resource.GetName()
-    return "Unnamed Resource"
+    return _duck(resource, "get_name", "GetName", "Unnamed Resource")
 
 func _get_duck_mime_type(resource: Object) -> String:
-    if resource.has_method("get_mime_type"):
-        return resource.get_mime_type()
-    elif resource.has_method("GetMimeType"):
-        return resource.GetMimeType()
-    return "text/plain"
+    return _duck(resource, "get_mime_type", "GetMimeType", "text/plain")
 
 func _get_duck_description(resource: Object) -> String:
-    if resource.has_method("get_description"):
-        return resource.get_description()
-    elif resource.has_method("GetDescription"):
-        return resource.GetDescription()
-    return ""
+    return _duck(resource, "get_description", "GetDescription", "")
 
 func _get_duck_manifest(resource: Object) -> Dictionary:
-    if resource.has_method("to_manifest"):
-        return resource.to_manifest()
-    elif resource.has_method("ToManifest"):
-        return resource.ToManifest()
+    var custom: Dictionary = _duck(resource, "to_manifest", "ToManifest", {})
+    if not custom.is_empty():
+        return custom
         
     var manifest = {
         "uri": _get_duck_uri(resource),
@@ -223,11 +224,20 @@ func _get_duck_manifest(resource: Object) -> Dictionary:
         manifest["description"] = desc
     return manifest
 
+## Reads a duck-typed resource. read()/Read() may return a Dictionary ({ "text" } or
+## { "blob" }), a String, a PackedByteArray, or a Signal emitted later with one of those.
 func read_duck_resource(resource: Object) -> Dictionary:
-    if resource.has_method("read"):
-        @warning_ignore("redundant_await")
-        return await resource.read()
-    elif resource.has_method("Read"):
-        @warning_ignore("redundant_await")
-        return await resource.Read()
+    var method := "read" if resource.has_method("read") else ("Read" if resource.has_method("Read") else "")
+    if method == "":
+        return { "text": "" }
+    var result = await resource.call(method)
+    if result is Signal:
+        result = await result
+    if result is Dictionary:
+        return result
+    if result is String or result is StringName:
+        return { "text": String(result) }
+    if result is PackedByteArray:
+        return { "blob": Marshalls.raw_to_base64(result) }
+    push_error("[MCP Resource Registry] %s.%s() returned %s; expected a Dictionary, String or PackedByteArray." % [ToolRegistry.ProxyMCPTool.describe(resource), method, type_string(typeof(result))])
     return { "text": "" }

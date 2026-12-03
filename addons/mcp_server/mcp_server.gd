@@ -266,12 +266,13 @@ func unregister_tool_name(tool_name: String) -> void:
 func register_function(tool_name: String, desc: String, schema: Dictionary, target: Callable, metadata: Dictionary = {}, options: Dictionary = {}) -> void:
     tool_registry.register_function(tool_name, desc, schema, target, metadata, options)
 
-## Registers all child tools found within an MCPCommandGroup
-func register_command_group(group: MCPCommandGroup) -> void:
+## Registers all child tools found within an MCPCommandGroup, or any object with
+## get_tools() (Array of tools) and an optional `prefix` (e.g. a GDExtension class).
+func register_command_group(group: Object) -> void:
     tool_registry.register_command_group(group)
 
 ## Unregisters all child tools of an MCPCommandGroup
-func unregister_command_group(group: MCPCommandGroup) -> void:
+func unregister_command_group(group: Object) -> void:
     tool_registry.unregister_command_group(group)
 
 # --- Tasks (spec 2025-11-25, experimental) ---
