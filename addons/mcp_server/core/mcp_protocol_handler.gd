@@ -106,7 +106,7 @@ var skill_registry = MCPSkillRegistry.new()
 
 ## A client request that is being handled. Tools find it through args._meta.request_key.
 class RequestEntry extends RefCounted:
-    var context: RefCounted          # mcp_request_context.gd, or null (WebSocket, WebMCP)
+    var context: RefCounted          # mcp_request_context.gd, or null (WebMCP, deprecated WebSocket)
     var modern: bool
     var session_id: String
     var progress_token: Variant

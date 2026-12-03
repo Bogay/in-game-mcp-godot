@@ -8,14 +8,17 @@ signal tools_changed()
 signal tool_called(tool_name: String, arguments: Dictionary, response: Dictionary)
 signal resources_changed()
 
-@export_enum("WebSocket", "SSE") var transport: String = "SSE"
+## "SSE" (Streamable HTTP, the MCP transport) or "WebSocket".
+## Deprecated: "WebSocket" is not an MCP transport (the spec defines stdio and Streamable
+## HTTP only). It keeps working but gets no new features and will be removed in a major version.
+@export_enum("SSE", "WebSocket") var transport: String = "SSE"
 @export var port: int = 9090
 @export var bind_address: String = "127.0.0.1"
 @export var allowed_hosts: PackedStringArray = ["localhost", "127.0.0.1", "[::1]", "::1"]
 ## Optional shared secret. When set, HTTP clients must send "Authorization: Bearer <token>"
 ## (401 otherwise). Set it whenever bind_address is not a loopback address. Prefer the
 ## MCP_AUTH_TOKEN environment variable over saving it in the project.
-## The WebSocket transport cannot check it and refuses to start when it is set.
+## The deprecated WebSocket transport cannot check it and refuses to start when it is set.
 @export var auth_token: String = ""
 @export var auto_start: bool = true
 ## In Web exports, expose tools via WebMCP (document.modelContext) instead of a network transport.
@@ -195,6 +198,8 @@ func start_server() -> bool:
     if active_transport:
         return true
         
+    if transport == "WebSocket":
+        push_warning("[MCP Server] The WebSocket transport is deprecated and not part of the MCP spec. Use SSE (Streamable HTTP).")
     if transport == "WebSocket" and auth_token != "":
         push_error("[MCP Server] The WebSocket transport cannot check auth_token. Use the SSE (HTTP) transport, or clear the token.")
         return false

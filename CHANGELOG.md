@@ -21,6 +21,13 @@ All notable changes to the In-Game MCP Server addon. The format follows
 - Tool and resource hooks that return the wrong type fall back to their defaults with one
   error in the log instead of a script error; a non-Dictionary tool result becomes a tool error.
 
+### Deprecated
+
+- The WebSocket transport (`transport = "WebSocket"`, `--mcp-transport=WebSocket`). It is
+  not an MCP transport (the spec defines stdio and Streamable HTTP), cannot check
+  `auth_token`, and logs a warning at start. It still works and will be removed in a
+  future major version; use `SSE` (Streamable HTTP).
+
 ## [2.0.0] - 2026-12-04
 
 ### Added

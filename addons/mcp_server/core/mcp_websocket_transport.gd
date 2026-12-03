@@ -1,5 +1,12 @@
 extends "res://addons/mcp_server/core/mcp_base_transport.gd"
 
+## Deprecated. A raw WebSocket transport (one JSON-RPC message per text frame).
+## WebSocket is not an MCP transport: the spec defines stdio and Streamable HTTP only, so no
+## MCP client connects to it without a custom bridge. It also cannot check auth_token and has
+## no per-request streams (no 2026-07-28 listen streams, progress or cancellation by close).
+## It keeps working for existing projects, gets no new features or fixes beyond that, and
+## will be removed in a future major version. Use the SSE (Streamable HTTP) transport.
+
 var tcp_server := TCPServer.new()
 var connected_peers: Array[WebSocketPeer] = []
 

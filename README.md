@@ -1,6 +1,6 @@
 # Godot In-Game Model Context Protocol (MCP) Server
 
-A native, high-performance, and event-driven **Model Context Protocol (MCP)** server built inside the Godot 4 engine. This addon exposes the live game state, scene topology, telemetry, visual widgets, and execution hooks to external LLM clients (such as Claude Desktop, Cursor, or custom agents) over both WebSocket and SSE transport layers.
+A native, high-performance, and event-driven **Model Context Protocol (MCP)** server built inside the Godot 4 engine. This addon exposes the live game state, scene topology, telemetry, visual widgets, and execution hooks to external LLM clients (such as Claude Desktop, Cursor, or custom agents) over Streamable HTTP (the `/sse` endpoint).
 
 This project is inspired by [InGameMCP](https://github.com/yayapipi/InGameMCP), a Unity in-game MCP server.
 
@@ -12,7 +12,7 @@ This project is inspired by [InGameMCP](https://github.com/yayapipi/InGameMCP), 
 - **Game-wide tools:** screenshots, simulated input, pause/speed/frame stepping and engine log capture, ready to register. Allowlisted node properties and methods (`expose_property` / `expose_method`) let a model tweak the game without reaching anything else.
 - **Agent Skills:** serve `SKILL.md` folders as `skill://` resources with the **skills extension** (`skills/list`, `skills/get`, `resources/directory/read`, SHA-256 digests). Ships a "play-test a Godot game" skill; the demos ship strategy and writing skills.
 - **Game events:** the **events extension** (`events/list`, `events/poll`, `events/stream`) delivers game events with filters and resumable cursors; older clients read the same events with the `poll_game_events` tool.
-- **Dual Transport Layers:** Supports standard Server-Sent Events (**SSE** over HTTP) and raw **WebSockets** (configurable in Inspector or via `--mcp-transport`).
+- **Streamable HTTP Transport:** The `SSE` transport serves MCP's Streamable HTTP (plus the older HTTP+SSE endpoints) on `/sse`. A raw **WebSocket** transport still exists but is deprecated: it is not an MCP transport and will be removed in a future major version.
 - **Dynamic Tool Registry (`notifications/tools/list_changed`):** Fully supports runtime changes to capabilities. Instantly alerts external clients of tool additions or removals to trigger real-time rediscovery.
 - **MCP Resources System:** Expose live game variables, configuration sheets, or telemetry via [mcp_resource.gd](file:///home/bogay/workspace/in-game-mcp-godot/addons/mcp_server/core/mcp_resource.gd). Automatically triggers `notifications/resources/list_changed` notifications.
 - **Interactive MCP Apps (Visual Telemetry):** Expose interactive HTML/CSS/JS panels (with profile `text/html;profile=mcp-app`). Allows bidirectional tool invocations using parent-window `postMessage` communication.
@@ -55,7 +55,7 @@ res://
     │
     ├── core/                        # Protocol & Transport Layer
     │   ├── mcp_base_transport.gd    # Abstract transport base
-    │   ├── mcp_websocket_transport.gd # WebSocket transport implementation
+    │   ├── mcp_websocket_transport.gd # WebSocket transport (deprecated)
     │   ├── mcp_webmcp_bridge.gd     # Web exports: tools for the browser's document.modelContext (WebMCP)
     │   ├── mcp_sse_transport.gd     # HTTP Server-Sent Events (SSE) transport implementation
     │   ├── mcp_protocol_handler.gd  # JSON-RPC requests of both protocol eras, handshake, MRTR
@@ -168,7 +168,7 @@ Release archives (GitHub downloads, the Godot Asset Library) contain only `addon
 Server settings are evaluated in the following order of precedence (highest to lowest):
 
 1. **Command-Line Arguments:**
-   - `--mcp-transport=WebSocket` or `--mcp-transport=SSE`
+   - `--mcp-transport=SSE` (default; `WebSocket` is deprecated and logs a warning)
    - `--mcp-port=9090`
    - `--mcp-bind-address=127.0.0.1`
    - `--mcp-allowed-hosts=localhost,127.0.0.1`
@@ -685,7 +685,7 @@ The HTTP transport (`/sse`) speaks Streamable HTTP for both eras and the old HTT
 - **Streamable HTTP, `2026-07-28`:** every message is a `POST /sse`. The response is JSON, or an SSE stream when the server sends progress or logs first. Closing that stream cancels the request. `subscriptions/listen` keeps its stream open (with keep-alive comments) for the notifications the client asked for.
 - **Streamable HTTP, sessions:** `POST /sse` (the first `initialize` gets an `Mcp-Session-Id`), `GET /sse` with the session header for a server-to-client stream, and `DELETE /sse` to end the session. Unknown or ended sessions get `404`, which tells clients to initialize again (for example after the game restarts). An unsupported `MCP-Protocol-Version` header gets `400`.
 - **Legacy HTTP+SSE:** `GET /sse` without a session header returns an `endpoint` event, and messages go to `POST /message?sessionId=...`.
-- **WebSocket** (and WebMCP in web exports) use the session-based protocol; stateless requests work there too, except `subscriptions/listen`.
+- **WebSocket** (deprecated, not an MCP transport) and WebMCP in web exports use the session-based protocol; stateless requests work there too, except `subscriptions/listen`.
 
 The server supports standard JSON-RPC 2.0 frames:
 
@@ -773,7 +773,7 @@ touch bin/._sc_ bin/.gdignore   # self-contained editor data; keep Godot from im
 ## 🔒 Security & Rules of Play
 
 1. **Local Bind:** By default, the socket binds to `127.0.0.1` and only accepts `localhost` Host/Origin headers (DNS-rebinding protection). Do not expose this server to the open WAN network.
-2. **Bearer token:** Set `MCP_AUTH_TOKEN` (or `auth_token`) and every HTTP request must send `Authorization: Bearer <token>`; others get `401`. Always set one when `bind_address` is not a loopback address (the server warns otherwise). The MCP App demo only listens on `0.0.0.0` when a token is set. The WebSocket transport cannot check tokens and refuses to start with one. Clients pass the header in their config:
+2. **Bearer token:** Set `MCP_AUTH_TOKEN` (or `auth_token`) and every HTTP request must send `Authorization: Bearer <token>`; others get `401`. Always set one when `bind_address` is not a loopback address (the server warns otherwise). The MCP App demo only listens on `0.0.0.0` when a token is set. The deprecated WebSocket transport cannot check tokens and refuses to start with one. Clients pass the header in their config:
    - Claude Code (`.mcp.json`): `"headers": { "Authorization": "Bearer ${MCP_AUTH_TOKEN}" }` (read from the environment), or `claude mcp add --transport http godot-mcp <url> --header "Authorization: Bearer $MCP_AUTH_TOKEN"`.
    - VS Code (`.vscode/mcp.json`): `"headers": { "Authorization": "Bearer ${input:godot-mcp-token}" }` with a matching `"inputs": [{ "id": "godot-mcp-token", "type": "promptString", "password": true }]`.
    The configs in this repository leave the header out, because the local default runs without a token.

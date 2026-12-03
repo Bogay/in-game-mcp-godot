@@ -5,7 +5,7 @@ extends RefCounted
 ## - Tools only: WebMCP has no resources, prompts, tasks or input requests. Tools that
 ##   require tasks are left out; tools that ask for input get a tool error.
 ## - Calls go through MCPProtocolHandler (one internal session), so they behave like calls
-##   over SSE or WebSocket, including the Execution Rule (they run on the next frame).
+##   over HTTP, including the Execution Rule (they run on the next frame).
 ## - Tools are synced incrementally: only added, changed or removed tools are (un)registered.
 ##   A registration is removed by aborting its AbortSignal, as the spec defines.
 ## The pure helpers (to_webmcp_tool, to_js_result) are tested headless; the JS glue is

@@ -169,7 +169,7 @@ func _get_ui_html() -> String:
 
     <!-- Footer -->
     <div class="text-center text-[10px] text-slate-500">
-        Connected to Godot MCP Server via WebSocket/SSE
+        Connected to Godot MCP Server via HTTP
     </div>
 
     <script>
