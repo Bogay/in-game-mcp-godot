@@ -66,7 +66,7 @@ const tools = Object.fromEntries((await rpc("tools/list", {})).json.result.tools
 console.log("AoE task tools");
 check("aoe_command_units is task-capable", tools.aoe_command_units?.execution?.taskSupport === "optional");
 check("aoe_spawn_unit is task-capable", tools.aoe_spawn_unit?.execution?.taskSupport === "optional");
-check("aoe_place_building is not", !tools.aoe_place_building?.execution);
+check("aoe_place_building is task-capable", tools.aoe_place_building?.execution?.taskSupport === "optional");
 
 let s = await state();
 const villagers = s.units.filter((u) => u.owner_id === PLAYER && u.type === "villager");
@@ -133,6 +133,35 @@ console.log("Cancelling training refunds it");
     const after = s.buildings.find((b) => b.building_id === tc.building_id);
     check("unit was queued, then removed", queued === 1 && after.spawn_queue.length === 0, `queued ${queued}, now ${after.spawn_queue.length}`);
     check("food refunded", s.players.find((p) => p.player_id === PLAYER).food >= food);
+}
+
+console.log("Construction as a task (game at 4x speed via control_time)");
+{
+    await call("control_time", { time_scale: 4 });
+    s = await state();
+    const builder = s.units.find((u) => u.owner_id === PLAYER && u.type === "villager");
+    const wood = s.players.find((p) => p.player_id === PLAYER).wood;
+    const spot = { x: Math.round(tc.position[0] + 70), y: Math.round(tc.position[1] + 70) };
+    const run = await runTask("aoe_place_building", { player_id: PLAYER, villager_id: builder.unit_id, building_type: "house", ...spot });
+    check("task completes when the building is finished", run.final?.status === "completed", JSON.stringify(run.final ?? run.created));
+    s = await state();
+    const house = s.buildings.find((b) => b.building_id === run.data?.building_id);
+    check("result names a finished house", house?.type === "house" && house.under_construction === false, JSON.stringify(house));
+    check("wood was spent", s.players.find((p) => p.player_id === PLAYER).wood === wood - 50);
+
+    const created = (await call("aoe_place_building", { player_id: PLAYER, villager_id: builder.unit_id, building_type: "barracks",
+        x: spot.x - 140, y: spot.y }, {})).result.task;
+    await sleep(300);
+    const mid = (await rpc("tasks/get", { taskId: created.taskId })).json.result;
+    check("progress message while building", /% built/.test(mid?.statusMessage ?? ""), JSON.stringify(mid));
+    await rpc("tasks/cancel", { taskId: created.taskId });
+    await sleep(200);
+    s = await state();
+    check("cancelling removes the site", !s.buildings.some((b) => b.type === "barracks" && b.owner_id === PLAYER && b.under_construction));
+    check("cancelling refunds the wood", s.players.find((p) => p.player_id === PLAYER).wood === wood - 50);
+    const failed = await runTask("aoe_place_building", { player_id: PLAYER, villager_id: 999999, building_type: "house", ...spot });
+    check("a missing builder fails the task", failed.final?.status === "failed", JSON.stringify(failed.final));
+    await call("control_time", { time_scale: 1 });
 }
 
 console.log("Other cases");

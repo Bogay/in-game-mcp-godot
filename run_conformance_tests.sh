@@ -44,9 +44,11 @@ wait_for_port() {
 echo "Starting Godot servers in headless mode..."
 start_godot res://addons/mcp_server/examples/conformance_test_runner.tscn 9090 godot_test_run.log
 start_godot res://addons/mcp_server/examples/aoe_demo.tscn 9091 godot_aoe_test_run.log
+start_godot res://addons/mcp_server/examples/visual_novel_demo.tscn 9092 godot_vn_test_run.log
 wait_for_port 9090
 wait_for_port 9091
-echo "Godot servers started on ports 9090 (conformance runner) and 9091 (AoE demo)."
+wait_for_port 9092
+echo "Godot servers started on ports 9090 (conformance runner), 9091 (AoE demo) and 9092 (visual novel)."
 
 echo "Running Model Context Protocol conformance tests..."
 # Run the @modelcontextprotocol/conformance server tests
@@ -77,7 +79,12 @@ echo "Running AoE task checks..."
 node tests/aoe_tasks_test.mjs http://127.0.0.1:9091/sse
 AOE_EXIT_CODE=$?
 
-for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $AOE_EXIT_CODE; do
+# Input requests and waiting for the reader in the visual novel
+echo "Running visual novel input checks..."
+node tests/vn_input_test.mjs http://127.0.0.1:9092/sse
+VN_EXIT_CODE=$?
+
+for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE; do
     if [ $TEST_EXIT_CODE -eq 0 ]; then
         TEST_EXIT_CODE=$code
     fi
@@ -88,6 +95,8 @@ if [ $TEST_EXIT_CODE -ne 0 ]; then
     cat godot_test_run.log
     echo "------------------------ AoE demo ------------------------"
     cat godot_aoe_test_run.log
+    echo "--------------------- Visual novel -----------------------"
+    cat godot_vn_test_run.log
     echo "========================================================="
 fi
 
