@@ -21,10 +21,8 @@ mcp_debug.log
 node_modules/
 package-lock.json
 
-# Test scripts
-mcp_client_test.js
-scratch_test.js
-scratch_fetch.js
+# Build output (scripts/package_addon.sh)
+dist/
 
 # Local scratch space (downloaded specs, test output)
 .tmp/

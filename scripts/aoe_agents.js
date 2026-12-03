@@ -1,6 +1,9 @@
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { SSEClientTransport } = require('@modelcontextprotocol/sdk/client/sse.js');
 
+// Usage: node scripts/aoe_agents.js [url]  (default http://127.0.0.1:9090/sse)
+const SERVER_URL = process.argv[2] ?? 'http://127.0.0.1:9090/sse';
+
 // Simple client script simulating two AI agents (Agent 1 and Agent 2)
 // connecting to the same running Godot process and playing the 2D RTS game.
 
@@ -11,7 +14,7 @@ async function startAgent(playerId, name) {
 		{ capabilities: {} }
 	);
 	
-	const transport = new SSEClientTransport(new URL('http://127.0.0.1:9090/sse'));
+	const transport = new SSEClientTransport(new URL(SERVER_URL));
 	
 	try {
 		await client.connect(transport);
