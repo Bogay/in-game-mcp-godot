@@ -96,6 +96,10 @@ func poll() -> void:
             if is_options:
                 _send_http_options_response(socket, client)
                 continue
+            if auth_token != "" and not _is_authorized(client):
+                _send_simple_response(socket, client, "401 Unauthorized", "Missing or wrong bearer token",
+                    "WWW-Authenticate: Bearer realm=\"godot-mcp\"\r\n")
+                continue
             elif not (is_get_sse or is_post_msg or is_delete):
                 _send_simple_response(socket, client, "404 Not Found", "Not Found")
                 continue
@@ -219,14 +223,23 @@ func _cors_headers(client: Dictionary) -> String:
         "Access-Control-Allow-Credentials: true\r\n"
     )
 
+## True when the request carries "Authorization: Bearer <auth_token>" (compared in constant time).
+func _is_authorized(client: Dictionary) -> bool:
+    var header := str(client.headers.get("authorization", ""))
+    if not header.to_lower().begins_with("bearer "):
+        return false
+    var given := header.substr(7).strip_edges()
+    return _crypto.constant_time_compare(auth_token.to_utf8_buffer(), given.to_utf8_buffer())
+
 ## Writes a small plain-text response and closes the connection.
-func _send_simple_response(socket: StreamPeerTCP, client: Dictionary, status: String, body: String) -> void:
+func _send_simple_response(socket: StreamPeerTCP, client: Dictionary, status: String, body: String, extra_headers: String = "") -> void:
     var origin = client.get("origin", "*") as String
     if origin == "":
         origin = "*"
     var resp = (
         "HTTP/1.1 " + status + "\r\n" +
         "Content-Type: text/plain; charset=utf-8\r\n" +
+        extra_headers +
         "Access-Control-Allow-Origin: " + origin + "\r\n" +
         "Access-Control-Allow-Headers: *\r\n" +
         "Access-Control-Allow-Methods: *\r\n" +

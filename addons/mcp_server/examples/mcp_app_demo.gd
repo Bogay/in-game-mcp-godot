@@ -6,12 +6,15 @@ extends Node
 func _ready() -> void:
     print("[MCP App Demo] Starting MCP Apps Demonstration environment...")
     
-    if bootstrap_server:
-        # Bind to 0.0.0.0 to allow connection from the host machine via the VM IP
+    if bootstrap_server and MCPServer.auth_token != "":
+        # With a token, listen on every interface (e.g. to reach a VM from its host).
+        # Without one, stay on localhost: an open port would let anyone drive the game.
         MCPServer.bind_address = "0.0.0.0"
-        MCPServer.allowed_hosts = ["*"] # Expose and allow all host headers for demo access
+        MCPServer.allowed_hosts = ["*"]
         MCPServer.stop_server()
         MCPServer.start_server()
+    elif bootstrap_server:
+        print("[MCP App Demo] Listening on localhost only. Set MCP_AUTH_TOKEN to accept other machines.")
     
     # 1. Register the MCP UI resource
     MCPServer.register_dynamic_resource(

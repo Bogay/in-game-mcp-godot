@@ -13,6 +13,9 @@ signal request_received(session_id: String, text: String, context: RefCounted)
 # so the protocol layer can drop its per-session state.
 signal session_closed(session_id: String)
 
+## When not empty, HTTP requests must send "Authorization: Bearer <auth_token>".
+var auth_token: String = ""
+
 func start(_port: int, _bind_address: String) -> bool:
     return false
 

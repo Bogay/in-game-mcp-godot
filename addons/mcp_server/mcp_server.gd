@@ -12,6 +12,11 @@ signal resources_changed()
 @export var port: int = 9090
 @export var bind_address: String = "127.0.0.1"
 @export var allowed_hosts: PackedStringArray = ["localhost", "127.0.0.1", "[::1]", "::1"]
+## Optional shared secret. When set, HTTP clients must send "Authorization: Bearer <token>"
+## (401 otherwise). Set it whenever bind_address is not a loopback address. Prefer the
+## MCP_AUTH_TOKEN environment variable over saving it in the project.
+## The WebSocket transport cannot check it and refuses to start when it is set.
+@export var auth_token: String = ""
 @export var auto_start: bool = true
 ## In Web exports, expose tools via WebMCP (document.modelContext) instead of a network transport.
 @export var webmcp: bool = true
@@ -121,6 +126,8 @@ func _load_config() -> void:
         auto_start = ProjectSettings.get_setting("mcp_server/auto_start")
     if ProjectSettings.has_setting("mcp_server/conformance_mode"):
         conformance_mode = ProjectSettings.get_setting("mcp_server/conformance_mode")
+    if ProjectSettings.has_setting("mcp_server/auth_token"):
+        auth_token = ProjectSettings.get_setting("mcp_server/auth_token")
 
     # 2. Load from Environment Variables (higher priority)
     if OS.has_environment("MCP_TRANSPORT"):
@@ -135,6 +142,8 @@ func _load_config() -> void:
         auto_start = OS.get_environment("MCP_AUTO_START").to_lower() in ["true", "1", "yes"]
     if OS.has_environment("MCP_CONFORMANCE_MODE"):
         conformance_mode = OS.get_environment("MCP_CONFORMANCE_MODE").to_lower() in ["true", "1", "yes"]
+    if OS.has_environment("MCP_AUTH_TOKEN"):
+        auth_token = OS.get_environment("MCP_AUTH_TOKEN")
 
     # 3. Load from Command-line Arguments (highest priority)
     for arg in OS.get_cmdline_args():
@@ -149,6 +158,8 @@ func _load_config() -> void:
         elif arg.begins_with("--mcp-auto-start="):
             var val = arg.substr("--mcp-auto-start=".length()).to_lower()
             auto_start = val in ["true", "1", "yes"]
+        elif arg.begins_with("--mcp-auth-token="):
+            auth_token = arg.substr("--mcp-auth-token=".length())
         elif arg.begins_with("--mcp-conformance-mode="):
             var val = arg.substr("--mcp-conformance-mode=".length()).to_lower()
             conformance_mode = val in ["true", "1", "yes"]
@@ -184,6 +195,12 @@ func start_server() -> bool:
     if active_transport:
         return true
         
+    if transport == "WebSocket" and auth_token != "":
+        push_error("[MCP Server] The WebSocket transport cannot check auth_token. Use the SSE (HTTP) transport, or clear the token.")
+        return false
+    if auth_token == "" and not is_loopback_address(bind_address):
+        push_warning("[MCP Server] Listening on %s without auth_token: anyone who can reach this port can control the game. Set MCP_AUTH_TOKEN." % bind_address)
+    
     # Instantiate the correct transport layer
     if transport == "WebSocket":
         active_transport = MCPWebSocketTransportClass.new()
@@ -204,12 +221,17 @@ func start_server() -> bool:
     )
     
     active_transport.session_closed.connect(protocol_handler.close_session)
+    active_transport.auth_token = auth_token
     
     var success = active_transport.start(port, bind_address)
     if not success:
         active_transport = null
         return false
     return true
+
+## True for addresses only this machine can reach.
+static func is_loopback_address(address: String) -> bool:
+    return address in ["127.0.0.1", "localhost", "::1", "[::1]"] or address.begins_with("127.")
 
 ## Stops the active transport and shuts down all active client connections.
 func stop_server() -> void:

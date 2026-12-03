@@ -113,7 +113,7 @@ An Age of Empires-style real-time strategy environment illustrating multi-agent 
 - **Events:** `aoe.unit_trained`, `aoe.building_completed`, `aoe.entity_destroyed` and `aoe.order_failed`, filtered by `{ "owner": <player> }`, through the events extension or `poll_game_events`. Also registers `take_screenshot`, `control_time` and `get_game_logs`.
 
 ### 3. MCP Visual App Demo (`mcp_app_demo.tscn`)
-Exposes an interactive HTML Visual Control Center.
+Exposes an interactive HTML Visual Control Center. With `MCP_AUTH_TOKEN` set it listens on all interfaces (for example to reach a VM from its host); without one it stays on localhost.
 - **Visuals:** Renders a gorgeous Tailwind CSS real-time telemetry panel inside supporting MCP clients (such as Cursor or Claude).
 - **Control Bridge:** Clients load the resource `ui://demo/panel` which contains custom buttons. Clicking buttons calls the `postMessage` API to trigger in-game mutations like `app_demo_spawn` or `app_demo_slowmo`.
 
@@ -163,6 +163,7 @@ Server settings are evaluated in the following order of precedence (highest to l
    - `--mcp-allowed-hosts=localhost,127.0.0.1`
    - `--mcp-auto-start=true`
    - `--mcp-conformance-mode=true`
+   - `--mcp-auth-token=<secret>`
 2. **Environment Variables:**
    - `MCP_TRANSPORT`
    - `MCP_PORT`
@@ -170,6 +171,7 @@ Server settings are evaluated in the following order of precedence (highest to l
    - `MCP_ALLOWED_HOSTS`
    - `MCP_AUTO_START`
    - `MCP_CONFORMANCE_MODE`
+   - `MCP_AUTH_TOKEN` (preferred for the token: it stays out of the project files)
 3. **Project Settings:** Options configured via the Godot Project Settings inspector under `mcp_server/*`.
 4. **Script Defaults:** Managed internally by [mcp_server.gd](file:///home/bogay/workspace/in-game-mcp-godot/addons/mcp_server/mcp_server.gd).
 
@@ -694,5 +696,6 @@ touch bin/._sc_ bin/.gdignore   # self-contained editor data; keep Godot from im
 
 ## 🔒 Security & Rules of Play
 
-1. **Local Bind:** By default, the socket binds to `127.0.0.1`. Do not expose this server to the open WAN network unless authentication/firewall proxies are layered over the communication port.
-2. **Physics/Raw Thread Safety:** Any operations altering scene nodes, modifying instance hierarchies, or loading new packages must call `.call_deferred()` or run on `await get_tree().process_frame` to respect frame stability constraints.
+1. **Local Bind:** By default, the socket binds to `127.0.0.1` and only accepts `localhost` Host/Origin headers (DNS-rebinding protection). Do not expose this server to the open WAN network.
+2. **Bearer token:** Set `MCP_AUTH_TOKEN` (or `auth_token`) and every HTTP request must send `Authorization: Bearer <token>`; others get `401`. Always set one when `bind_address` is not a loopback address (the server warns otherwise). The MCP App demo only listens on `0.0.0.0` when a token is set. The WebSocket transport cannot check tokens and refuses to start with one. Clients pass the header in their config, for example `"headers": { "Authorization": "Bearer ${MCP_AUTH_TOKEN}" }`.
+3. **Physics/Raw Thread Safety:** Any operations altering scene nodes, modifying instance hierarchies, or loading new packages must call `.call_deferred()` or run on `await get_tree().process_frame` to respect frame stability constraints.
