@@ -40,7 +40,11 @@ res://
 │   ├── csharp/compile_check.sh      # Compiles the C# examples against GodotSharp (needs dotnet)
 │   ├── webmcp_test.mjs              # Checks the WebMCP JS glue against a mock modelContext
 │   ├── godot/webmcp_bridge_test.gd  # Checks the WebMCP bridge helpers headless
+│   ├── godot/duck_contract_test.gd  # Checks tools/resources/groups that are not MCPTool (wrong types, Signals)
+│   ├── gdextension/build_and_test.sh # Builds the Rust example and checks it in a throwaway project (needs cargo)
+│   ├── gdextension_test.mjs         # Checks the Rust tools in both protocol eras
 │   └── aoe_tasks_test.mjs           # Checks task-capable AoE tools in the real game
+├── examples/gdextension_rust/       # Rust (godot-rust) tools, resource and command group (not in the addon zip)
 ├── bin/                             # Optional repo-local Godot binary (git-ignored)
 └── addons/mcp_server/
     ├── plugin.cfg                   # Editor plugin descriptor
@@ -409,7 +413,57 @@ AddChild(myTool);
 GetNode("/root/MCPServer").Call("register_tool", myTool);
 ```
 
-### 5. Registering Resources
+### 5. GDExtension Modules (Rust, C++)
+Tools, resources and command groups are found by method name, so a GDExtension class works the same way as a C# one. Export these methods (`#[func]` in godot-rust, `ClassDB::bind_method` in godot-cpp):
+
+| Kind | Required | Optional |
+| --- | --- | --- |
+| Tool | `get_tool_name() -> String`, `execute(args: Dictionary) -> Dictionary` (or a `Signal`, see below) | `get_description`, `get_title`, `get_input_schema`, `get_output_schema`, `get_annotations` (Dictionary), `get_task_support` (`"forbidden"`, `"optional"`, `"required"`), `get_icons` (Array) |
+| Resource | `get_uri() -> String`, `read() -> String \| Dictionary \| PackedByteArray` (or a `Signal`) | `get_name`, `get_mime_type`, `get_description` |
+| Command group | `get_tools() -> Array` of tools | a `prefix` property (or `get_prefix()`) |
+| Function tool | `register_function(name, desc, schema, Callable(obj, "method"), {}, options)` | |
+
+PascalCase names (`GetToolName`, `Execute`) work too. Rules:
+
+- **Variants only.** Arguments and results are `Dictionary`, `Array`, `String`, numbers and `bool` (JSON numbers arrive as floats). A hook that returns the wrong type falls back to its default with one error in the log; a non-Dictionary `execute` result becomes a tool error.
+- **Long-running tools return a `Signal`.** The server awaits it; emit it once with the result Dictionary. Use one object per call, so concurrent calls get their own signal, and emit it with `call_deferred`: the server resumes right away and calls back into your tool. Poll `MCPServer.is_task_active(task_id)` (with `get_task_id(args)`) and stop when it turns false. Without a task, answer at once (see [Tasks](#tasks-long-running-calls)).
+- **Asking the user:** return `MCPServer.input_required(requests, state)` and read `get_input_response(args, key)` / `get_request_state(args)` on the next call. These are plain calls that work in both protocol eras. (`request_input()` is a GDScript coroutine and cannot be awaited from Rust or C++.)
+- **Threads:** call the server and touch nodes on the main thread only; send results from worker threads back with `call_deferred`.
+- **Never put a `.gdextension` file into a project unless you ship the library with it.** Godot loads every `.gdextension` it finds and logs errors on every start when the library is missing.
+
+[`examples/gdextension_rust/`](examples/gdextension_rust/) is a godot-rust 0.5.6 crate with one of each: a read-only tool with an `outputSchema`, a countdown that runs as a task, a tool that asks for input, a `rust://stats` resource, a command group and two function tools. `RustMcpRegistrar` registers them in `ready()` and removes them in `exit_tree()`:
+
+```rust
+#[godot_api]
+impl RustStatsTool {
+    #[func] fn get_tool_name(&self) -> GString { "rust_stats".into() }
+    #[func] fn get_annotations(&self) -> VarDictionary { vdict! { "readOnlyHint" => true } }
+    #[func] fn execute(&self, _args: VarDictionary) -> VarDictionary {
+        vdict! { "structuredContent" => &self.stats.bind().to_dict() }
+    }
+}
+// In the registrar's ready():
+let mut server = self.base().get_node_as::<Node>("/root/MCPServer");
+server.call("register_tool", &[RustStatsTool::new_gd().to_variant()]);
+```
+
+To use it, build the crate (`cargo build --release` in `examples/gdextension_rust/`), copy the library into your project and add a `.gdextension` file:
+
+```ini
+[configuration]
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = 4.5
+reloadable = false
+
+[libraries]
+linux.x86_64 = "res://bin/librust_mcp_example.so"
+windows.x86_64 = "res://bin/rust_mcp_example.dll"
+macos = "res://bin/librust_mcp_example.dylib"
+```
+
+Then add a `RustMcpRegistrar` node to a scene. [`tests/gdextension/build_and_test.sh`](tests/gdextension/build_and_test.sh) does this in a throwaway project under `.tmp/` and runs [`tests/gdextension_test.mjs`](tests/gdextension_test.mjs) against it (skipped without `cargo`).
+
+### 6. Registering Resources
 You can expose static resource scripts or register dynamic lambda resources:
 
 ```gdscript
@@ -457,7 +511,7 @@ func _on_deck_changed() -> void:
     MCPServer.notify_resource_updated("cards://deck")
 ```
 
-### 6. Server Instructions, Logging and Progress
+### 7. Server Instructions, Logging and Progress
 
 ```gdscript
 # Shown to the model at initialize / server/discover: say which tool to call first, what ids mean...
@@ -513,7 +567,7 @@ func execute(args: Dictionary) -> Dictionary:
 
 On `2026-07-28` Streamable HTTP, a tool parameter can be mirrored into an `Mcp-Param-{Name}` header so proxies can route on it. Add `"x-mcp-header": "Region"` to a string, integer or boolean property that sits directly under `properties`. The server checks that the header matches the argument. Tools with an invalid annotation (bad name, wrong type, duplicate, inside `items` or `anyOf`) are refused at registration with an error, because clients would silently hide them.
 
-### 7. Game-Wide Tools
+### 8. Game-Wide Tools
 
 Ready-made tools in [`addons/mcp_server/tools/`](addons/mcp_server/tools/). Add them as nodes and register them like any `MCPTool`:
 
@@ -564,7 +618,7 @@ training_finished.connect(func(building, unit_type, unit):
 - The last 256 occurrences per type are kept, so clients can resume from their cursor. A cursor from before a restart, or older than the buffer, reports `truncated: true`.
 - `register_event` / `unregister_event` send `notifications/events/list_changed` to listen streams that asked for `eventsListChanged`. Unregistering ends push streams of that type.
 
-### 8. Agent Skills
+### 9. Agent Skills
 
 [Agent Skills](https://agentskills.io/specification) teach a model how to use your game: which tool to call first, a strategy, a test routine. A skill is a folder with a `SKILL.md` (YAML frontmatter with `name` and `description`, then Markdown) and optional supporting files:
 

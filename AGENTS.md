@@ -130,6 +130,13 @@ The server utilizes a decoupled architecture routing requests to specialized reg
   * Emit events from the game-event signals (VISUAL_GUIDELINES §2.2), not from tool code. Keep payloads to ids, types, owners and positions; tools give the details.
   * Unregister a scene's event types and tools in `_exit_tree`.
 
+### K. GDExtension (Rust, C++) Tools
+* **Contract:** The registries call user objects by method name only (snake_case or PascalCase). Never add `is MCPTool`, `get_script()` or class-name checks on the registration or call paths. Every duck call goes through the type-checked helpers in `core/mcp_tool_registry.gd` (`ProxyMCPTool.duck_call`, `run_execute`) or `_duck` in the resource registry.
+* **Values:** Only Variant types cross the boundary (`Dictionary`, `Array`, `String`, numbers, `bool`), as for C#.
+* **Async:** Long-running GDExtension tools return a `Signal` emitted once with a Dictionary, one object (and signal) per call, emitted through `call_deferred`. Input requests use `input_required` / `get_input_response` / `get_request_state`, never `request_input` (a GDScript coroutine).
+* **Threads:** No GDExtension thread calls the server or touches nodes; results go back through `call_deferred`.
+* **Projects:** Never commit a `.gdextension` file into the main project. The Rust crate stays in `examples/gdextension_rust/` (with `.gdignore`, export-ignored); its test builds a throwaway project in `.tmp/`.
+
 ### J. Agent Skills
 * **Constraint:** Skills reach the model as instructions, and clients verify them by digest.
 * **Standard:**
@@ -158,10 +165,14 @@ res://
 │   ├── skills_test.mjs              # Skills: digests, dynamic skills, directories, legacy reads
 │   ├── mcp_app_test.mjs             # MCP App demo and bearer token (port 9093)
 │   ├── csharp/compile_check.sh      # Compiles the C# examples against GodotSharp (needs dotnet)
+│   ├── godot/duck_contract_test.gd  # Tools/resources/groups that are not MCPTool, headless (godot -s)
+│   ├── gdextension/build_and_test.sh # Builds examples/gdextension_rust, runs gdextension_test.mjs (needs cargo)
+│   ├── gdextension_test.mjs         # Rust tools in both protocol eras (port 9094)
 │   ├── webmcp_test.mjs              # WebMCP JS glue against a mock modelContext
 │   ├── godot/webmcp_bridge_test.gd  # WebMCP bridge helpers, headless (godot -s)
 │   ├── lib/mcp_http.mjs             # Raw 2026-07-28 HTTP helpers shared by the tests
 │   └── aoe_tasks_test.mjs           # Task checks against the running AoE demo (port 9091)
+├── examples/gdextension_rust/       # godot-rust crate: tools, resource, command group (.gdignore, not in release zips)
 ├── bin/                             # Optional repo-local Godot binary (git-ignored, tried first by the test runner)
 └── addons/
     └── mcp_server/

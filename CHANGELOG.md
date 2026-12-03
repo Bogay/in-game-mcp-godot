@@ -5,6 +5,22 @@ All notable changes to the In-Game MCP Server addon. The format follows
 [Semantic Versioning](https://semver.org/). The version lives in
 `addons/mcp_server/plugin.cfg` and is reported as `serverInfo.version`.
 
+## [Unreleased]
+
+### Added
+
+- **GDExtension (Rust, C++) tools, resources and command groups.** The duck-typed contract
+  is documented and tested; `examples/gdextension_rust/` is a godot-rust example (not in
+  the addon zip) with a task that finishes on a Signal, input requests, a resource and a group.
+- `execute()` and `read()` may return a `Signal`, which the server awaits; `read()` may
+  also return a String or PackedByteArray.
+
+### Changed
+
+- `register_command_group()` accepts any object with `get_tools()` and an optional `prefix`.
+- Tool and resource hooks that return the wrong type fall back to their defaults with one
+  error in the log instead of a script error; a non-Dictionary tool result becomes a tool error.
+
 ## [2.0.0] - 2026-12-04
 
 ### Added
