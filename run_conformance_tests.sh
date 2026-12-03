@@ -27,6 +27,17 @@ start_godot() {
     GODOT_PIDS+=($!)
 }
 
+# run_godot_script <script>: runs a SceneTree script headless (no server) and returns its exit code
+run_godot_script() {
+    if [ -x ./bin/godot ]; then
+        MCP_AUTO_START=false ./bin/godot --headless --path . -s "$1"
+    elif command -v godot &> /dev/null; then
+        MCP_AUTO_START=false godot --headless --path . -s "$1"
+    else
+        flatpak run --env=MCP_AUTO_START=false org.godotengine.Godot --headless --path . -s "$1"
+    fi
+}
+
 # wait_for_port <port>
 wait_for_port() {
     local port=$1 timeout=40
@@ -101,12 +112,17 @@ echo "Running MCP App and auth checks..."
 node tests/mcp_app_test.mjs http://127.0.0.1:9093/sse "$APP_TOKEN"
 APP_EXIT_CODE=$?
 
+# WebMCP bridge: the JS glue against a mock modelContext, and the GDScript helpers
+echo "Running WebMCP bridge checks..."
+node tests/webmcp_test.mjs && run_godot_script res://tests/godot/webmcp_bridge_test.gd
+WEBMCP_EXIT_CODE=$?
+
 # C# examples compile against GodotSharp (skipped when dotnet is not installed)
 echo "Running the C# compile check..."
 ./tests/csharp/compile_check.sh
 CSHARP_EXIT_CODE=$?
 
-for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE $APP_EXIT_CODE $CSHARP_EXIT_CODE; do
+for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE $APP_EXIT_CODE $WEBMCP_EXIT_CODE $CSHARP_EXIT_CODE; do
     if [ $TEST_EXIT_CODE -eq 0 ]; then
         TEST_EXIT_CODE=$code
     fi
