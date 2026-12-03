@@ -258,7 +258,12 @@ func _register_mcp_capabilities() -> void:
         "vn_get_current",
         "Returns the scene the reader is on now: speaker, text, choices (with availability), story flags and the last few scenes visited.",
         { "type": "object", "properties": {}, "required": [] },
-        _on_get_current
+        _on_get_current,
+        {},
+        {
+            "title": "Get Current Scene",
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        }
     )
     MCPServer.register_function(
         "vn_choose",
@@ -270,7 +275,12 @@ func _register_mcp_capabilities() -> void:
             },
             "required": ["choice_index"]
         },
-        _on_choose
+        _on_choose,
+        {},
+        {
+            "title": "Choose",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+        }
     )
     MCPServer.register_function(
         "vn_list_nodes",
@@ -284,7 +294,12 @@ func _register_mcp_capabilities() -> void:
             },
             "required": []
         },
-        _on_list_nodes
+        _on_list_nodes,
+        {},
+        {
+            "title": "List Story Nodes",
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        }
     )
     MCPServer.register_function(
         "vn_write_node",
@@ -313,7 +328,12 @@ func _register_mcp_capabilities() -> void:
             },
             "required": ["id", "speaker", "text", "choices"]
         },
-        _on_write_node
+        _on_write_node,
+        {},
+        {
+            "title": "Write Story Node",
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
+        }
     )
     MCPServer.register_function(
         "vn_add_choice",
@@ -329,7 +349,12 @@ func _register_mcp_capabilities() -> void:
             },
             "required": ["node_id", "text", "next"]
         },
-        _on_add_choice
+        _on_add_choice,
+        {},
+        {
+            "title": "Add Choice",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+        }
     )
     MCPServer.register_function(
         "vn_add_character",
@@ -343,7 +368,12 @@ func _register_mcp_capabilities() -> void:
             },
             "required": ["id", "name", "color"]
         },
-        _on_add_character
+        _on_add_character,
+        {},
+        {
+            "title": "Add Character",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+        }
     )
     MCPServer.register_function(
         "vn_jump",
@@ -356,7 +386,12 @@ func _register_mcp_capabilities() -> void:
             },
             "required": ["node_id"]
         },
-        _on_jump
+        _on_jump,
+        {},
+        {
+            "title": "Jump to Node",
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
+        }
     )
 
     MCPServer.register_dynamic_resource(

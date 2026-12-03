@@ -324,7 +324,12 @@ func _register_demo_mcp_tools() -> void:
                         "map_enemies": enemies_list
                     }, "  ")
                 }]
-            }
+            },
+        {},
+        {
+            "title": "Get Player Status",
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        }
     )
     
     # 2. Heal Player
@@ -345,7 +350,12 @@ func _register_demo_mcp_tools() -> void:
             return {
                 "isError": false,
                 "content": [{"type": "text", "text": "Healed player by %d HP. Health is now %d." % [amt, player_health]}]
-            }
+            },
+        {},
+        {
+            "title": "Heal Player",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+        }
     )
     
     # 3. Teleport Player
@@ -370,7 +380,12 @@ func _register_demo_mcp_tools() -> void:
             return {
                 "isError": false,
                 "content": [{"type": "text", "text": "Teleported player to (%d, %d)." % [tx, ty]}]
-            }
+            },
+        {},
+        {
+            "title": "Teleport Player",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+        }
     )
     
     # 4. Give Inventory Item
@@ -393,7 +408,12 @@ func _register_demo_mcp_tools() -> void:
             return {
                 "isError": false,
                 "content": [{"type": "text", "text": "Gave player '%s'." % item_name}]
-            }
+            },
+        {},
+        {
+            "title": "Give Item",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+        }
     )
     
     # 5. Spawn Enemy
@@ -420,7 +440,12 @@ func _register_demo_mcp_tools() -> void:
             return {
                 "isError": false,
                 "content": [{"type": "text", "text": "Spawned enemy '%s' at (%d, %d)." % [name, tx, ty]}]
-            }
+            },
+        {},
+        {
+            "title": "Spawn Enemy",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+        }
     )
 
 func _register_mcp_app_bridge_tools() -> void:
@@ -451,7 +476,11 @@ func _register_mcp_app_bridge_tools() -> void:
                 "isError": false,
                 "content": [{"type": "text", "text": "Spawned enemy '%s'." % spawn_name}]
             },
-        ui_meta
+        ui_meta,
+        {
+            "title": "Spawn Enemy (App)",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+        }
     )
 
     MCPServer.register_function(
@@ -466,7 +495,11 @@ func _register_mcp_app_bridge_tools() -> void:
                 "isError": false,
                 "content": [{"type": "text", "text": "Player health restored to %d." % player_health}]
             },
-        ui_meta
+        ui_meta,
+        {
+            "title": "Full Heal (App)",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+        }
     )
 
     MCPServer.register_function(
@@ -486,5 +519,9 @@ func _register_mcp_app_bridge_tools() -> void:
                 "isError": false,
                 "content": [{"type": "text", "text": "Game time scale set to %.2f." % scale}]
             },
-        ui_meta
+        ui_meta,
+        {
+            "title": "Set Time Scale (App)",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+        }
     )

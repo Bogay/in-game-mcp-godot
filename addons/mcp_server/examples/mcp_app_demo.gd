@@ -40,7 +40,11 @@ func _ready() -> void:
                 }
             },
             _on_spawn,
-            ui_meta
+            ui_meta,
+            {
+                "title": "Spawn Creature",
+                "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+            }
         )
         
         MCPServer.register_function(
@@ -48,7 +52,11 @@ func _ready() -> void:
             "Restores health to the player character.",
             {},
             _on_heal,
-            ui_meta
+            ui_meta,
+            {
+                "title": "Full Heal",
+                "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+            }
         )
         
         MCPServer.register_function(
@@ -61,7 +69,11 @@ func _ready() -> void:
                 }
             },
             _on_slowmo,
-            ui_meta
+            ui_meta,
+            {
+                "title": "Set Time Scale",
+                "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+            }
         )
     
     print("[MCP App Demo] Demonstration ready! To test:")

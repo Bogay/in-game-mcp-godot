@@ -359,7 +359,11 @@ func _register_phase_tool(tool_name: String) -> void:
                     "required": ["hand_index"]
                 },
                 _on_play_card,
-                ui_meta
+                ui_meta,
+                {
+                    "title": "Play Card",
+                    "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+                }
             )
         "cards_end_turn":
             MCPServer.register_function(
@@ -367,7 +371,11 @@ func _register_phase_tool(tool_name: String) -> void:
                 "Ends your turn. Unplayed cards are discarded, the enemy acts on its shown intent, then you draw a new hand.",
                 { "type": "object", "properties": {}, "required": [] },
                 _on_end_turn,
-                ui_meta
+                ui_meta,
+                {
+                    "title": "End Turn",
+                    "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+                }
             )
         "cards_choose_reward":
             MCPServer.register_function(
@@ -381,14 +389,23 @@ func _register_phase_tool(tool_name: String) -> void:
                     "required": ["choice_index"]
                 },
                 _on_choose_reward,
-                ui_meta
+                ui_meta,
+                {
+                    "title": "Choose Reward",
+                    "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+                }
             )
         "cards_new_run":
             MCPServer.register_function(
                 "cards_new_run",
                 "Starts a new run with the starter deck. Only available when the run is over.",
                 { "type": "object", "properties": {}, "required": [] },
-                _on_new_run
+                _on_new_run,
+                {},
+                {
+                    "title": "Start New Run",
+                    "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
+                }
             )
 
 func _register_static_mcp_capabilities() -> void:
@@ -397,7 +414,11 @@ func _register_static_mcp_capabilities() -> void:
         "Returns the card battle state: phase, your HP/shield/energy, your hand, the enemy and its next intent, and which tools the current phase allows.",
         { "type": "object", "properties": {}, "required": [] },
         _on_get_state,
-        { "ui": { "resourceUri": UI_URI } }
+        { "ui": { "resourceUri": UI_URI } },
+        {
+            "title": "Get Card Battle State",
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        }
     )
     MCPServer.register_dynamic_resource(
         CATALOG_URI,

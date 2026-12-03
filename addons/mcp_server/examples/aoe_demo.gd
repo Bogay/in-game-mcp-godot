@@ -1192,7 +1192,12 @@ func _register_rts_mcp_tools() -> void:
 			},
 			"required": ["player_id"]
 		},
-		_on_get_game_state
+		_on_get_game_state,
+		{},
+		{
+			"title": "Get RTS Game State",
+			"annotations": { "readOnlyHint": true, "openWorldHint": false }
+		}
 	)
 	
 	# 2. Command Units
@@ -1210,7 +1215,12 @@ func _register_rts_mcp_tools() -> void:
 			},
 			"required": ["player_id", "unit_ids", "action"]
 		},
-		_on_command_units
+		_on_command_units,
+		{},
+		{
+			"title": "Command Units",
+			"annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+		}
 	)
 	
 	# 3. Train Unit
@@ -1226,7 +1236,12 @@ func _register_rts_mcp_tools() -> void:
 			},
 			"required": ["player_id", "building_id", "unit_type"]
 		},
-		_on_spawn_unit
+		_on_spawn_unit,
+		{},
+		{
+			"title": "Train Unit",
+			"annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+		}
 	)
 	
 	# 4. Place Building
@@ -1244,7 +1259,12 @@ func _register_rts_mcp_tools() -> void:
 			},
 			"required": ["player_id", "villager_id", "building_type", "x", "y"]
 		},
-		_on_place_building
+		_on_place_building,
+		{},
+		{
+			"title": "Place Building",
+			"annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+		}
 	)
 
 # --- Tool Callback Handlers ---
