@@ -117,12 +117,18 @@ echo "Running WebMCP bridge checks..."
 node tests/webmcp_test.mjs && run_godot_script res://tests/godot/webmcp_bridge_test.gd
 WEBMCP_EXIT_CODE=$?
 
+# Duck-typed contract for tools/resources/groups from other languages (no server)
+echo "Running duck contract checks..."
+run_godot_script res://tests/godot/duck_contract_test.gd > godot_duck_test_run.log 2>&1
+DUCK_EXIT_CODE=$?
+grep -E "✓|✗|checks? passed|check\(s\) failed" godot_duck_test_run.log
+
 # C# examples compile against GodotSharp (skipped when dotnet is not installed)
 echo "Running the C# compile check..."
 ./tests/csharp/compile_check.sh
 CSHARP_EXIT_CODE=$?
 
-for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE $APP_EXIT_CODE $WEBMCP_EXIT_CODE $CSHARP_EXIT_CODE; do
+for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE $APP_EXIT_CODE $WEBMCP_EXIT_CODE $DUCK_EXIT_CODE $CSHARP_EXIT_CODE; do
     if [ $TEST_EXIT_CODE -eq 0 ]; then
         TEST_EXIT_CODE=$code
     fi
