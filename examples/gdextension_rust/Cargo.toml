@@ -1,0 +1,14 @@
+[package]
+name = "rust_mcp_example"
+version = "0.1.0"
+edition = "2021"
+description = "MCP tools and a resource written in Rust (godot-rust) for the In-Game MCP Server addon"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# api-4-7 matches the Godot version the tests run (4.7.x). Lower it to support older editors.
+godot = { version = "0.5.6", features = ["api-4-7"] }
