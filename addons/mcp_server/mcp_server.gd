@@ -170,6 +170,12 @@ func start_server() -> bool:
             var response_text = await protocol_handler.process_message(session_id, text)
             responder.call(response_text)
     )
+    # Streamable HTTP POSTs come with a request context (headers, response stream, status).
+    active_transport.request_received.connect(
+        func(session_id: String, text: String, context: RefCounted):
+            var response_text = await protocol_handler.process_message(session_id, text, context)
+            context.respond(response_text)
+    )
     
     active_transport.session_closed.connect(protocol_handler.close_session)
     
@@ -184,11 +190,11 @@ func stop_server() -> void:
     if webmcp_bridge:
         webmcp_bridge.stop()
         webmcp_bridge = null
+    # First, so open subscriptions/listen streams get their final response.
+    protocol_handler.reset_sessions()
     if active_transport:
         active_transport.stop()
         active_transport = null
-        
-    protocol_handler.reset_sessions()
     print("[MCP Server] Server stopped.")
 
 # --- Tool Registration (Delegates to Tool Registry) ---
@@ -245,21 +251,89 @@ func set_task_status_message(task_id: String, message: String) -> void:
     if record != null:
         protocol_handler.task_store.set_message(record, message)
 
+# --- Client input (2026-07-28 MRTR, bridged for older clients) ---
+
+## Result a tool returns when it needs answers from the client before it can finish.
+## input_requests maps your own keys to requests, e.g.
+##     { "choice": { "method": "elicitation/create", "params": { "message": "...", "requestedSchema": {...} } } }
+## (also "sampling/createMessage" and "roots/list"). The tool is called again with the
+## answers: read them with get_input_response(args, key). `state` comes back on that call
+## through get_request_state(args); clients cannot change it (it is signed). JSON turns
+## its numbers into floats.
+## Works for every client: 2026-07-28 clients get an InputRequiredResult and retry; older
+## clients get elicitation/sampling/roots requests from the server. Only ask for what
+## client_supports() allows. Inside a task the task waits in "input_required".
+func input_required(input_requests: Dictionary, state: Dictionary = {}) -> Dictionary:
+    var marker := { "resultType": "input_required", "inputRequests": input_requests }
+    if not state.is_empty():
+        marker[protocol_handler.STATE_KEY] = state
+    return marker
+
+## The client's answer for one input request key (e.g. { "action": "accept", "content": {...} }
+## for elicitation), or null when it has not answered it.
+func get_input_response(args: Dictionary, key: String) -> Variant:
+    return get_input_responses(args).get(key)
+
+## All answers of this call: { key: response }.
+func get_input_responses(args: Dictionary) -> Dictionary:
+    var meta = args.get("_meta", {})
+    var responses = meta.get("input_responses", {}) if meta is Dictionary else {}
+    return responses if responses is Dictionary else {}
+
+## The state passed to input_required() in the previous round ({} on the first call).
+func get_request_state(args: Dictionary) -> Dictionary:
+    var meta = args.get("_meta", {})
+    var state = meta.get("request_state", {}) if meta is Dictionary else {}
+    return state if state is Dictionary else {}
+
+## Whether the calling client declared a capability ("elicitation", "sampling", "roots")
+## or an extension ID (e.g. "io.modelcontextprotocol/tasks").
+func client_supports(args: Dictionary, capability: String) -> bool:
+    var meta = args.get("_meta", {})
+    var caps = meta.get("client_capabilities", {}) if meta is Dictionary else {}
+    if not (caps is Dictionary):
+        return false
+    var extensions = caps.get("extensions", {})
+    return caps.has(capability) or (extensions is Dictionary and extensions.has(capability))
+
+## Waits for client answers in the middle of a tool call (same requests as input_required()).
+## Use it inside tasks, which can wait as long as needed: the task shows "input_required"
+## until the client answers. Returns { key: response } for the answered requests.
+## Plain 2026-07-28 calls cannot wait; return input_required() from them instead.
+func request_input(args: Dictionary, input_requests: Dictionary) -> Dictionary:
+    return await protocol_handler.request_input(args, input_requests)
+
+## Result a tool returns to fail with a JSON-RPC error instead of a tool error.
+## Inside a 2026-07-28 task the task ends as "failed" with this error.
+func protocol_error(code: int, message: String, data: Variant = null) -> Dictionary:
+    var error := { "code": code, "message": message }
+    if data != null:
+        error["data"] = data
+    return { protocol_handler.PROTOCOL_ERROR_KEY: error }
+
+## False when the caller no longer waits for this tool call: a task was cancelled or
+## a 2026-07-28 client closed the request's response stream. Long tools check it and stop.
+func is_request_active(args: Dictionary) -> bool:
+    var task_id := get_task_id(args)
+    if task_id != "":
+        return is_task_active(task_id)
+    var meta = args.get("_meta", {})
+    return protocol_handler.is_request_active(meta if meta is Dictionary else {})
+
 # --- Broadcast and Notifications ---
 
 func _on_tools_changed() -> void:
-    var notification = {
-        "jsonrpc": "2.0",
-        "method": "notifications/tools/list_changed"
-    }
-    _broadcast(notification)
+    _broadcast({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })
+    protocol_handler.notify_listeners("toolsListChanged", "notifications/tools/list_changed")
 
 func _on_resources_changed() -> void:
-    var notification = {
-        "jsonrpc": "2.0",
-        "method": "notifications/resources/list_changed"
-    }
-    _broadcast(notification)
+    _broadcast({ "jsonrpc": "2.0", "method": "notifications/resources/list_changed" })
+    protocol_handler.notify_listeners("resourcesListChanged", "notifications/resources/list_changed")
+
+## Tells clients the prompt list changed (notifications/prompts/list_changed).
+func notify_prompts_list_changed() -> void:
+    _broadcast({ "jsonrpc": "2.0", "method": "notifications/prompts/list_changed" })
+    protocol_handler.notify_listeners("promptsListChanged", "notifications/prompts/list_changed")
 
 ## Registers a custom MCPResource script object in the registry
 func register_resource(resource: Object) -> void:
@@ -304,18 +378,22 @@ func unregister_resource_template(uri_template: String) -> void:
 ## Minimum time between two notifications/resources/updated for the same URI and session.
 const RESOURCE_UPDATE_INTERVAL_MS := 250
 var _last_update_ms: Dictionary = {}     # "session|uri" -> ticks
-var _pending_updates: Dictionary = {}    # "session|uri" -> [session_id, uri]
+var _pending_updates: Dictionary = {}    # "session|uri" or "listener|uri" -> [session_id or listener key, uri]
 
-## Tells subscribed clients that a resource changed (notifications/resources/updated).
-## Safe to call every frame: updates are rate-limited per URI and session, and the
+## Tells subscribed clients that a resource changed (notifications/resources/updated):
+## legacy sessions that called resources/subscribe and 2026-07-28 subscriptions/listen
+## streams with the URI in resourceSubscriptions.
+## Safe to call every frame: updates are rate-limited per URI and subscriber, and the
 ## last change is always delivered.
 func notify_resource_updated(uri: String) -> void:
     for session_id in protocol_handler.subscribers(uri):
         _pending_updates[session_id + "|" + uri] = [session_id, uri]
+    for listener_key in protocol_handler.listener_keys_for("resource", uri):
+        _pending_updates["~listen%d|%s" % [listener_key, uri]] = [listener_key, uri]
     _flush_resource_updates(Time.get_ticks_msec())
 
 func _flush_resource_updates(now: int) -> void:
-    if _pending_updates.is_empty() or active_transport == null:
+    if _pending_updates.is_empty():
         return
     for key in _pending_updates.keys():
         if now - _last_update_ms.get(key, -RESOURCE_UPDATE_INTERVAL_MS) < RESOURCE_UPDATE_INTERVAL_MS:
@@ -323,7 +401,9 @@ func _flush_resource_updates(now: int) -> void:
         var pair = _pending_updates[key]
         _pending_updates.erase(key)
         _last_update_ms[key] = now
-        if protocol_handler.subscriptions.get(pair[0], {}).has(pair[1]):
+        if pair[0] is int:
+            protocol_handler.send_to_listener(pair[0], "notifications/resources/updated", { "uri": pair[1] })
+        elif active_transport and protocol_handler.subscriptions.get(pair[0], {}).has(pair[1]):
             active_transport.send_to_client(pair[0], {
                 "jsonrpc": "2.0",
                 "method": "notifications/resources/updated",
@@ -336,9 +416,12 @@ func _broadcast(message: Dictionary) -> void:
 
 # --- Conformance and Utility APIs ---
 
-## Sends a log message notification to every initialized client whose
-## logging/setLevel allows this level ("debug" ... "emergency").
-func send_log_message(level: String, data: Variant, logger: String = "") -> void:
+## Sends a log message notification ("debug" ... "emergency").
+## Pass the tool's args to log for that call only: legacy clients get it if their
+## logging/setLevel allows it; 2026-07-28 clients get it on the call's response stream
+## if the request asked for logs (_meta logLevel). Without args it goes to every
+## initialized legacy session whose level allows it.
+func send_log_message(level: String, data: Variant, logger: String = "", args: Dictionary = {}) -> void:
     var params = {
         "level": level,
         "data": data
@@ -350,26 +433,35 @@ func send_log_message(level: String, data: Variant, logger: String = "") -> void
         "method": "notifications/message",
         "params": params
     }
+    var meta = args.get("_meta")
+    if meta is Dictionary and not meta.is_empty():
+        protocol_handler.send_scoped_log(meta, level, msg)
+        return
     if active_transport == null:
         return
     for session_id in protocol_handler.initialized_sessions():
         if protocol_handler.should_log(session_id, level):
             active_transport.send_to_client(session_id, msg)
 
-## Sends a progress notification to all connected clients
-func send_progress(progress_token: Variant, progress: float, total: float) -> void:
-    var msg = {
-        "jsonrpc": "2.0",
-        "method": "notifications/progress",
-        "params": {
-            "progressToken": progress_token,
-            "progress": progress,
-            "total": total
-        }
+## Sends a progress notification for the request that sent this progressToken
+## (args._meta.progressToken). 2026-07-28 requests get it on their response stream;
+## otherwise it goes to all legacy sessions.
+func send_progress(progress_token: Variant, progress: float, total: float, message: String = "") -> void:
+    var params = {
+        "progressToken": progress_token,
+        "progress": progress,
+        "total": total
     }
+    if message != "":
+        params["message"] = message
+    var msg = { "jsonrpc": "2.0", "method": "notifications/progress", "params": params }
+    if protocol_handler.send_progress_to_request(progress_token, msg):
+        return
     _broadcast(msg)
 
-## Sends a request message to a client session and awaits the response.
+## Sends a request message to a legacy client session and awaits the response.
+## 2026-07-28 requests have no session (the result then has an "error" at once);
+## tools should use input_required() or request_input(), which work for both.
 ## On timeout the result has an "error" with code ErrorCode.REQUEST_TIMEOUT and the
 ## client is told to cancel; if the session ends first, ErrorCode.CONNECTION_CLOSED.
 func send_client_request(session_id: String, method: String, params: Dictionary, timeout_sec: float = 60.0) -> Dictionary:

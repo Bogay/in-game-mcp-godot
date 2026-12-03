@@ -1,6 +1,7 @@
 extends "res://addons/mcp_server/core/mcp_base_transport.gd"
 
 const ProtocolHandler = preload("res://addons/mcp_server/core/mcp_protocol_handler.gd")
+const RequestContext = preload("res://addons/mcp_server/core/mcp_request_context.gd")
 
 var tcp_server := TCPServer.new()
 var pending_http_clients: Array = []
@@ -8,6 +9,8 @@ var pending_http_clients: Array = []
 var sse_sessions: Dictionary = {}
 ## Streamable HTTP sessions issued by this server: session_id -> true
 var http_sessions: Dictionary = {}
+## Streamable HTTP POSTs still being answered (polled for disconnects and keep-alives).
+var open_requests: Array = []
 var _crypto := Crypto.new()
 
 func start(port: int, bind_address: String) -> bool:
@@ -31,6 +34,9 @@ func stop() -> void:
         var peer = sse_sessions[sid] as StreamPeerTCP
         peer.disconnect_from_host()
     sse_sessions.clear()
+    for context in open_requests:
+        context.abort()
+    open_requests.clear()
     http_sessions.clear()
     print("[MCP SSE Transport] Stopped.")
 
@@ -49,7 +55,8 @@ func poll() -> void:
                 "session_id": "",
                 "host": "",
                 "origin": "",
-                "protocol_version": ""
+                "protocol_version": "",
+                "headers": {}
             })
             
     # 2. Poll and parse pending HTTP client request streams
@@ -93,18 +100,9 @@ func poll() -> void:
                 _send_simple_response(socket, client, "404 Not Found", "Not Found")
                 continue
             
-            # MCP-Protocol-Version header (2025-06-18+): reject versions we do not speak.
-            var header_version = client.protocol_version as String
-            if header_version != "" and not ProtocolHandler.is_supported_version(header_version):
-                _send_simple_response(socket, client, "400 Bad Request", "Unsupported MCP-Protocol-Version: " + header_version)
-                continue
-            
-            # Streamable HTTP: a session ID we never issued (or already closed) is a 404,
-            # which tells the client to start a new session with initialize.
-            var header_session = client.session_id as String
-            var is_streamable = not client.path.begins_with("/message")
-            if is_streamable and header_session != "" and not http_sessions.has(header_session):
-                _send_simple_response(socket, client, "404 Not Found", "Session not found")
+            # GET and DELETE belong to legacy sessions. POST bodies are checked once read,
+            # because stateless (2026-07-28) requests have no session.
+            if not is_post_msg and not _check_legacy_session(socket, client):
                 continue
             
             if is_delete:
@@ -124,7 +122,15 @@ func poll() -> void:
         
     pending_http_clients = still_pending
     
-    # 3. Monitor active SSE streams to drop closed ones
+    # 3. Watch open Streamable HTTP responses (client hang-ups cancel requests)
+    var still_open: Array = []
+    for context in open_requests:
+        context.poll()
+        if context.is_open():
+            still_open.append(context)
+    open_requests = still_open
+    
+    # 4. Monitor active SSE streams to drop closed ones
     var active_sse = {}
     for sid in sse_sessions:
         var peer = sse_sessions[sid] as StreamPeerTCP
@@ -157,6 +163,7 @@ func _parse_http_header(client: Dictionary, header_str: String) -> void:
         if colon != -1:
             var key = line.substr(0, colon).strip_edges().to_lower()
             var val = line.substr(colon + 1).strip_edges()
+            client.headers[key] = val
             if key == "content-length":
                 client.content_length = int(val)
             elif key == "mcp-session-id":
@@ -184,6 +191,33 @@ func _send_http_options_response(socket: StreamPeerTCP, client: Dictionary) -> v
     )
     socket.put_data(resp.to_utf8_buffer())
     socket.disconnect_from_host()
+
+## Legacy checks for a request: the MCP-Protocol-Version header must be a version we speak,
+## and a Streamable HTTP session ID must be one we issued (404 tells the client to
+## initialize again). Sends the error response and returns false when a check fails.
+func _check_legacy_session(socket: StreamPeerTCP, client: Dictionary) -> bool:
+    var header_version = client.protocol_version as String
+    if header_version != "" and not ProtocolHandler.is_supported_version(header_version):
+        _send_simple_response(socket, client, "400 Bad Request", "Unsupported MCP-Protocol-Version: " + header_version)
+        return false
+    var header_session = client.session_id as String
+    var is_streamable = not client.path.begins_with("/message")
+    if is_streamable and header_session != "" and not http_sessions.has(header_session):
+        _send_simple_response(socket, client, "404 Not Found", "Session not found")
+        return false
+    return true
+
+func _cors_headers(client: Dictionary) -> String:
+    var origin = client.get("origin", "*") as String
+    if origin == "":
+        origin = "*"
+    return (
+        "Access-Control-Allow-Origin: " + origin + "\r\n" +
+        "Access-Control-Allow-Headers: *\r\n" +
+        "Access-Control-Allow-Methods: *\r\n" +
+        "Access-Control-Expose-Headers: Mcp-Session-Id\r\n" +
+        "Access-Control-Allow-Credentials: true\r\n"
+    )
 
 ## Writes a small plain-text response and closes the connection.
 func _send_simple_response(socket: StreamPeerTCP, client: Dictionary, status: String, body: String) -> void:
@@ -281,6 +315,8 @@ func _handle_http_post_async(client: Dictionary, body_str: String) -> void:
         origin = "*"
         
     if is_legacy:
+        if not _check_legacy_session(socket, client):
+            return
         if session_id == "" or not sse_sessions.has(session_id):
             _send_simple_response(socket, client, "400 Bad Request", "Missing or invalid SSE session_id\n")
             return
@@ -309,38 +345,21 @@ func _handle_http_post_async(client: Dictionary, body_str: String) -> void:
         )
     else:
         # Streamable HTTP (unified endpoint POST to /sse)
-        if session_id == "":
-            session_id = _new_session_id()
-            http_sessions[session_id] = true
-            
-        message_received.emit(
-            session_id,
-            body_str,
-            func(response_text: String):
-                _send_http_post_response(socket, session_id, response_text, origin)
-        )
-
-func _send_http_post_response(socket: StreamPeerTCP, session_id: String, response_text: String, origin: String = "*") -> void:
-    var resp_body = response_text
-    var status_line = "HTTP/1.1 200 OK\r\n"
-    if resp_body == "":
-        status_line = "HTTP/1.1 202 Accepted\r\n"
-        
-    var http_resp = (
-        status_line +
-        "Content-Type: application/json\r\n" +
-        "Content-Length: " + str(resp_body.to_utf8_buffer().size()) + "\r\n" +
-        "Mcp-Session-Id: " + session_id + "\r\n" +
-        "Access-Control-Allow-Origin: " + origin + "\r\n" +
-        "Access-Control-Allow-Headers: *\r\n" +
-        "Access-Control-Allow-Methods: *\r\n" +
-        "Access-Control-Expose-Headers: Mcp-Session-Id\r\n" +
-        "Access-Control-Allow-Credentials: true\r\n" +
-        "Connection: close\r\n\r\n" +
-        resp_body
-    )
-    socket.put_data(http_resp.to_utf8_buffer())
-    socket.disconnect_from_host()
+        var context = RequestContext.new(socket, client.headers, _cors_headers(client))
+        var json := JSON.new()
+        var body = json.get_data() if json.parse(body_str) == OK else null
+        if ProtocolHandler.is_modern_message(body, client.protocol_version):
+            # 2026-07-28: stateless, no session ID.
+            session_id = ""
+        else:
+            if not _check_legacy_session(socket, client):
+                return
+            if session_id == "":
+                session_id = _new_session_id()
+                http_sessions[session_id] = true
+            context.session_id = session_id
+        open_requests.append(context)
+        request_received.emit(session_id, body_str, context)
 
 func _send_to_sse(session_id: String, payload: Variant) -> void:
     var msg = "event: message\ndata: " + JSON.stringify(payload) + "\n\n"

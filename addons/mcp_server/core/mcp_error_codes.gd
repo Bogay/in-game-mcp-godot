@@ -22,8 +22,21 @@ const INTERNAL_ERROR := -32603
 
 # --- MCP spec ---
 
-## resources/read or resources/subscribe for a URI that does not exist.
+## resources/read or resources/subscribe for a URI that does not exist (2025-11-25 and
+## earlier). Requests on protocol 2026-07-28 get INVALID_PARAMS with data.uri instead.
 const RESOURCE_NOT_FOUND := -32002
+
+# --- MCP 2026-07-28 (all sent with HTTP 400 on Streamable HTTP) ---
+
+## Mcp-Method, Mcp-Name, Mcp-Param-* or MCP-Protocol-Version headers are missing or
+## do not match the request body.
+const HEADER_MISMATCH := -32020
+## The request needs a client capability it did not declare in _meta.
+## error.data.requiredCapabilities is a ClientCapabilities object, e.g. { "sampling": {} }.
+const MISSING_REQUIRED_CLIENT_CAPABILITY := -32021
+## The protocol version in the request is not one this server speaks.
+## error.data has "supported" (Array) and "requested".
+const UNSUPPORTED_PROTOCOL_VERSION := -32022
 
 # --- Server-defined (-32000 to -32099), same values as the official TypeScript SDK ---
 

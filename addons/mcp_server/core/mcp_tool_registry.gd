@@ -8,7 +8,12 @@ var available_tools: Dictionary = {}
 ## Cached tool manifests list
 var cached_manifests: Array = []
 
+## Parameters mirrored into Mcp-Param-* headers: tool_name -> [{ "name": String, "path": Array }]
+var _param_headers: Dictionary = {}
+
 var _tool_name_regex: RegEx
+## RFC 9110 token (1*tchar), the allowed form of an x-mcp-header name.
+var _header_token_regex := RegEx.create_from_string("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
 
 # Nested ProxyMCPTool helper: renames a duck-typed tool (command group prefix)
 # and forwards every optional hook in snake_case or PascalCase.
@@ -78,6 +83,8 @@ func register_tool(tool: Object) -> void:
     if not _validate_tool_name(tool_name):
         push_error("[MCP Tool Registry] Tool registration failed. Tool name '%s' must match '^[a-zA-Z0-9_-]{1,64}$'." % tool_name)
         return
+    if not _check_param_headers(tool_name, tool):
+        return
     available_tools[tool_name] = tool
     _rebuild_manifests()
 
@@ -100,6 +107,8 @@ func register_function(tool_name: String, desc: String, schema: Dictionary, targ
         push_error("[MCP Tool Registry] Function registration failed. Tool name '%s' must match '^[a-zA-Z0-9_-]{1,64}$'." % tool_name)
         return
     var dynamic_tool = DynamicMCPTool.new(tool_name, desc, schema, target, metadata, options)
+    if not _check_param_headers(tool_name, dynamic_tool):
+        return
     var replacing = available_tools.has(tool_name)
     available_tools[tool_name] = dynamic_tool
     if replacing:
@@ -120,6 +129,8 @@ func register_command_group(group: MCPCommandGroup) -> void:
             push_error("[MCP Tool Registry] Command group tool registration failed. Tool name '%s' must match '^[a-zA-Z0-9_-]{1,64}$'." % tool_name)
             continue
         var proxy = ProxyMCPTool.new(tool, tool_name)
+        if not _check_param_headers(tool_name, proxy):
+            continue
         available_tools[tool_name] = proxy
     _rebuild_manifests()
 
@@ -136,6 +147,68 @@ func unregister_command_group(group: MCPCommandGroup) -> void:
             changed = true
     if changed:
         _rebuild_manifests()
+
+## Parameters of a tool that clients mirror into Mcp-Param-{name} headers.
+func get_param_headers(tool_name: String) -> Array:
+    return _param_headers.get(tool_name, [])
+
+## Validates x-mcp-header annotations and remembers them. Clients must drop tools with
+## invalid annotations without telling anyone, so we refuse to register them instead.
+func _check_param_headers(tool_name: String, tool: Object) -> bool:
+    var found: Array = []
+    var problem := _collect_param_headers(_get_duck_input_schema(tool), [], true, found)
+    if problem == "":
+        var seen := {}
+        for entry in found:
+            var lower: String = entry["name"].to_lower()
+            if seen.has(lower):
+                problem = "x-mcp-header '%s' is used twice (names are case-insensitive)" % entry["name"]
+                break
+            seen[lower] = true
+    if problem != "":
+        push_error("[MCP Tool Registry] Tool '%s' not registered: %s." % [tool_name, problem])
+        return false
+    if found.is_empty():
+        _param_headers.erase(tool_name)
+    else:
+        _param_headers[tool_name] = found
+    return true
+
+## Walks a schema. x-mcp-header may only sit on string, integer or boolean properties
+## reached through "properties" keys alone. Returns "" or the first problem.
+func _collect_param_headers(schema: Variant, path: Array, reachable: bool, found: Array) -> String:
+    if schema is Array:
+        for item in schema:
+            var problem := _collect_param_headers(item, path, false, found)
+            if problem != "":
+                return problem
+        return ""
+    if not (schema is Dictionary):
+        return ""
+    if schema.has("x-mcp-header"):
+        var header_name = schema["x-mcp-header"]
+        var where := "/".join(path) if not path.is_empty() else "(root)"
+        if not reachable or path.is_empty():
+            return "x-mcp-header at '%s' is not a property reachable through 'properties' only" % where
+        if not (header_name is String) or _header_token_regex.search(header_name) == null:
+            return "x-mcp-header at '%s' must be a non-empty HTTP token (letters, digits, !#$%%&'*+-.^_`|~)" % where
+        if not ["string", "integer", "boolean"].has(schema.get("type")):
+            return "x-mcp-header at '%s' needs type string, integer or boolean" % where
+        found.append({ "name": header_name, "path": path.duplicate() })
+    for key in schema:
+        var child = schema[key]
+        if key == "properties" and child is Dictionary:
+            for prop in child:
+                var child_path := path.duplicate()
+                child_path.append(prop)
+                var problem := _collect_param_headers(child[prop], child_path, reachable, found)
+                if problem != "":
+                    return problem
+        elif child is Dictionary or child is Array:
+            var problem := _collect_param_headers(child, path, false, found)
+            if problem != "":
+                return problem
+    return ""
 
 func _validate_tool_name(tool_name: String) -> bool:
     if tool_name.length() == 0 or tool_name.length() > 64:

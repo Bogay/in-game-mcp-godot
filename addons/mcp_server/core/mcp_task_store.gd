@@ -1,11 +1,20 @@
 extends RefCounted
 
-## In-memory store for MCP tasks (spec 2025-11-25, experimental).
-## A task wraps one task-augmented tools/call. It belongs to the session that
-## created it; other sessions cannot see it. Tasks are lost when the game exits.
+## In-memory store for MCP tasks.
+## Two wire formats share it:
+## - "legacy": core tasks of protocol 2025-11-25 (task-augmented tools/call). A task
+##   belongs to the session that created it; other sessions cannot see it.
+## - "modern": the io.modelcontextprotocol/tasks extension (2026-07-28). There are no
+##   sessions; the unguessable task ID is what grants access.
+## Tasks are lost when the game exits.
 
-## Emitted on every status change, so the server can send notifications/tasks/status.
-signal status_changed(session_id: String, task: Dictionary)
+## Emitted on every status change, so the server can notify clients.
+signal status_changed(record: TaskRecord)
+
+const ERA_LEGACY := "legacy"
+const ERA_MODERN := "modern"
+## Session ID used for modern tasks (never a real session).
+const MODERN_SESSION := "~modern"
 
 const STATUS_WORKING := "working"
 const STATUS_INPUT_REQUIRED := "input_required"
@@ -35,6 +44,13 @@ class TaskRecord extends RefCounted:
     var expires_at_ticks: int   # Time.get_ticks_msec() deadline
     var ttl_ms: int
     var result: Dictionary = {}
+    var era: String = "legacy"
+    ## Modern failed tasks: the JSON-RPC error object.
+    var error: Dictionary = {}
+    ## Modern input_required tasks: requests still waiting for tasks/update.
+    var input_requests: Dictionary = {}
+    ## Modern: answers received through tasks/update.
+    var input_responses: Dictionary = {}
 
 ## task_id -> TaskRecord, in creation order (Dictionary keeps insertion order).
 var _tasks: Dictionary = {}
@@ -44,7 +60,7 @@ static func is_terminal(status: String) -> bool:
     return TERMINAL_STATUSES.has(status)
 
 ## Creates a working task. requested_ttl may be null (use default).
-func create(session_id: String, tool_name: String, tool: Object, requested_ttl: Variant) -> TaskRecord:
+func create(session_id: String, tool_name: String, tool: Object, requested_ttl: Variant, era: String = ERA_LEGACY) -> TaskRecord:
     var ttl := DEFAULT_TTL_MS
     if requested_ttl is float or requested_ttl is int:
         ttl = clampi(int(requested_ttl), MIN_TTL_MS, MAX_TTL_MS)
@@ -52,6 +68,7 @@ func create(session_id: String, tool_name: String, tool: Object, requested_ttl: 
     var record := TaskRecord.new()
     record.task_id = _crypto.generate_random_bytes(16).hex_encode()
     record.session_id = session_id
+    record.era = era
     record.tool_name = tool_name
     record.tool = weakref(tool)
     record.created_at_ms = now
@@ -60,6 +77,10 @@ func create(session_id: String, tool_name: String, tool: Object, requested_ttl: 
     record.expires_at_ticks = Time.get_ticks_msec() + ttl
     _tasks[record.task_id] = record
     return record
+
+## Forgets a task that was never shown to the client.
+func discard(record: TaskRecord) -> void:
+    _tasks.erase(record.task_id)
 
 ## Returns the task only if it belongs to session_id; null otherwise.
 func get_task(session_id: String, task_id: String) -> TaskRecord:
@@ -104,9 +125,16 @@ func set_status(record: TaskRecord, status: String, message: String = "", result
         # Keep finished tasks for their ttl so the client can still fetch the result.
         record.expires_at_ticks = Time.get_ticks_msec() + record.ttl_ms
     record.updated_at_ms = _unix_ms()
-    status_changed.emit(record.session_id, to_dict(record))
+    status_changed.emit(record)
     record.changed.emit()
     return true
+
+## Ends a task with a failure. Modern tasks carry a JSON-RPC error object,
+## legacy tasks an error tool result.
+func fail(record: TaskRecord, message: String, code: int = -32603) -> bool:
+    if record.era == ERA_MODERN:
+        record.error = { "code": code, "message": message }
+    return set_status(record, STATUS_FAILED, message, _error_result(message))
 
 ## Updates the human-readable message of a running task.
 func set_message(record: TaskRecord, message: String) -> void:
@@ -114,7 +142,7 @@ func set_message(record: TaskRecord, message: String) -> void:
         return
     record.status_message = message
     record.updated_at_ms = _unix_ms()
-    status_changed.emit(record.session_id, to_dict(record))
+    status_changed.emit(record)
     record.changed.emit()
 
 ## Removes expired tasks and fails tasks whose tool is gone (scene changed or freed).
@@ -126,13 +154,11 @@ func sweep(is_tool_registered: Callable) -> void:
         if not is_terminal(record.status):
             var tool = record.tool.get_ref()
             if tool == null or not is_tool_registered.call(record.tool_name, tool):
-                set_status(record, STATUS_FAILED, "The tool '%s' was removed before the task finished (scene changed?)." % record.tool_name,
-                    _error_result("Task failed: the tool '%s' is no longer available." % record.tool_name))
+                fail(record, "The tool '%s' was removed before the task finished (scene changed?)." % record.tool_name)
                 continue
         if now >= record.expires_at_ticks:
             if not is_terminal(record.status):
-                set_status(record, STATUS_FAILED, "Task expired after %d ms." % record.ttl_ms,
-                    _error_result("Task expired before it finished."))
+                fail(record, "Task expired after %d ms before it finished." % record.ttl_ms)
             _tasks.erase(task_id)
             record.changed.emit() # wake tasks/result waiters so they see it is gone
 
@@ -167,6 +193,40 @@ func to_dict(record: TaskRecord) -> Dictionary:
         "lastUpdatedAt": _iso(record.updated_at_ms),
         "ttl": record.ttl_ms,
         "pollInterval": POLL_INTERVAL_MS
+    }
+    if record.status_message != "":
+        task["statusMessage"] = record.status_message
+    return task
+
+## Wire format of a modern task (DetailedTask of the tasks extension):
+## completed tasks inline their result, failed ones the error, and
+## input_required ones the requests still waiting for an answer.
+func to_detailed_dict(record: TaskRecord) -> Dictionary:
+    var task := to_basic_dict(record)
+    match record.status:
+        STATUS_COMPLETED:
+            var payload: Dictionary = record.result.duplicate(true)
+            var meta = payload.get("_meta")
+            if meta is Dictionary:
+                meta.erase("io.modelcontextprotocol/related-task")
+                if meta.is_empty():
+                    payload.erase("_meta")
+            task["result"] = payload
+        STATUS_FAILED:
+            task["error"] = record.error if not record.error.is_empty() else { "code": -32603, "message": record.status_message }
+        STATUS_INPUT_REQUIRED:
+            task["inputRequests"] = record.input_requests.duplicate(true)
+    return task
+
+## Modern Task fields without result, error or input requests.
+func to_basic_dict(record: TaskRecord) -> Dictionary:
+    var task := {
+        "taskId": record.task_id,
+        "status": record.status,
+        "createdAt": _iso(record.created_at_ms),
+        "lastUpdatedAt": _iso(record.updated_at_ms),
+        "ttlMs": record.ttl_ms,
+        "pollIntervalMs": POLL_INTERVAL_MS
     }
     if record.status_message != "":
         task["statusMessage"] = record.status_message
