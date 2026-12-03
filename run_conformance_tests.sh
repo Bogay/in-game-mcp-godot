@@ -128,7 +128,12 @@ echo "Running the C# compile check..."
 ./tests/csharp/compile_check.sh
 CSHARP_EXIT_CODE=$?
 
-for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE $APP_EXIT_CODE $WEBMCP_EXIT_CODE $DUCK_EXIT_CODE $CSHARP_EXIT_CODE; do
+# GDExtension (Rust) tools end to end; skipped without cargo
+echo "Running GDExtension (Rust) checks..."
+tests/gdextension/build_and_test.sh
+GDEXT_EXIT_CODE=$?
+
+for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE $APP_EXIT_CODE $WEBMCP_EXIT_CODE $DUCK_EXIT_CODE $CSHARP_EXIT_CODE $GDEXT_EXIT_CODE; do
     if [ $TEST_EXIT_CODE -eq 0 ]; then
         TEST_EXIT_CODE=$code
     fi
