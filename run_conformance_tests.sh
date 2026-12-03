@@ -50,20 +50,30 @@ echo "Godot servers started on ports 9090 (conformance runner) and 9091 (AoE dem
 
 echo "Running Model Context Protocol conformance tests..."
 # Run the @modelcontextprotocol/conformance server tests
-npx conformance server --url http://127.0.0.1:9090/sse
+node node_modules/@modelcontextprotocol/conformance/dist/index.js server --url http://127.0.0.1:9090/sse
 TEST_EXIT_CODE=$?
+
+# Protocol 2026-07-28 (stateless) needs the pre-release conformance suite, installed
+# as the "conformance-next" alias. The same server must pass both protocol eras.
+echo "Running 2026-07-28 conformance tests..."
+node node_modules/conformance-next/dist/index.js server --url http://127.0.0.1:9090/sse --requirements 2026-07-28
+MODERN_EXIT_CODE=$?
 
 # Run checks for newer spec features the conformance suite does not cover yet
 echo "Running spec feature checks..."
 node tests/spec_features_test.mjs http://127.0.0.1:9090/sse
 FEATURE_EXIT_CODE=$?
 
+echo "Running 2026-07-28 feature checks..."
+node tests/modern_features_test.mjs http://127.0.0.1:9090/sse
+MODERN_FEATURE_EXIT_CODE=$?
+
 # Run task checks against the real AoE game simulation
 echo "Running AoE task checks..."
 node tests/aoe_tasks_test.mjs http://127.0.0.1:9091/sse
 AOE_EXIT_CODE=$?
 
-for code in $FEATURE_EXIT_CODE $AOE_EXIT_CODE; do
+for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $AOE_EXIT_CODE; do
     if [ $TEST_EXIT_CODE -eq 0 ]; then
         TEST_EXIT_CODE=$code
     fi

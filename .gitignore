@@ -25,3 +25,6 @@ package-lock.json
 mcp_client_test.js
 scratch_test.js
 scratch_fetch.js
+
+# Local scratch space (downloaded specs, test output)
+.tmp/

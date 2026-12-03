@@ -13,6 +13,7 @@
     "@modelcontextprotocol/sdk": "^1.29.0"
   },
   "devDependencies": {
-    "@modelcontextprotocol/conformance": "^0.1.16"
+    "@modelcontextprotocol/conformance": "^0.1.16",
+    "conformance-next": "npm:@modelcontextprotocol/conformance@0.2.0-alpha.12"
   }
 }

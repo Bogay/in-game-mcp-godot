@@ -13,6 +13,10 @@ func _ready() -> void:
     _register_spec_feature_tools()
     _register_task_tools()
     _register_protocol_fixtures()
+    # 4. Fixtures for the 2026-07-28 conformance scenarios (stateless, MRTR, tasks extension)
+    _register_modern_fixtures()
+    _register_input_required_fixtures()
+    _register_task_extension_fixtures()
     
     print("[Conformance Runner] Ready. Waiting for conformance tests to connect on port %d..." % MCPServer.port)
 
@@ -202,6 +206,298 @@ func _register_task_tools() -> void:
             return { "content": [{ "type": "text", "text": "reloaded" }] }
     )
 
+# --- 2026-07-28 fixtures ---
+
+static func _elicit(message: String, properties: Dictionary) -> Dictionary:
+    return {
+        "method": "elicitation/create",
+        "params": {
+            "message": message,
+            "requestedSchema": { "type": "object", "properties": properties, "required": properties.keys() }
+        }
+    }
+
+static func _sample(text: String, max_tokens: int) -> Dictionary:
+    return {
+        "method": "sampling/createMessage",
+        "params": {
+            "messages": [{ "role": "user", "content": { "type": "text", "text": text } }],
+            "maxTokens": max_tokens
+        }
+    }
+
+const ROOTS_REQUEST := { "method": "roots/list", "params": {} }
+
+## The value of `field` in an accepted elicitation answer, or null.
+static func _accepted(answer: Variant, field: String) -> Variant:
+    if not (answer is Dictionary) or answer.get("action") != "accept":
+        return null
+    var content = answer.get("content")
+    return content.get(field) if content is Dictionary else null
+
+static func _text(text: String) -> Dictionary:
+    return { "content": [{ "type": "text", "text": text }] }
+
+static func _sampled_text(answer: Variant) -> String:
+    var content = answer.get("content") if answer is Dictionary else null
+    return str(content.get("text", "")) if content is Dictionary else ""
+
+func _register_modern_fixtures() -> void:
+    MCPServer.register_function("test_missing_capability",
+        "Needs the sampling capability; without it the call fails with -32021.",
+        {},
+        func(args: Dictionary) -> Dictionary:
+            if not MCPServer.client_supports(args, "sampling"):
+                return MCPServer.protocol_error(MCPServer.ErrorCode.MISSING_REQUIRED_CLIENT_CAPABILITY,
+                    "This tool needs the sampling capability.", { "requiredCapabilities": { "sampling": {} } })
+            return _text("sampling is available"),
+        {}, { "annotations": { "readOnlyHint": true } })
+    
+    MCPServer.register_function("test_trigger_tool_change",
+        "Adds or removes test_temporary_tool, so tools/list changes.",
+        {},
+        func(_args: Dictionary) -> Dictionary:
+            if MCPServer.available_tools.has("test_temporary_tool"):
+                MCPServer.unregister_tool_name("test_temporary_tool")
+                return _text("removed test_temporary_tool")
+            MCPServer.register_function("test_temporary_tool", "Exists between two test_trigger_tool_change calls.", {},
+                func(_a: Dictionary) -> Dictionary: return _text("temporary"))
+            return _text("added test_temporary_tool"))
+    
+    MCPServer.register_function("test_trigger_prompt_change",
+        "Sends notifications/prompts/list_changed.",
+        {},
+        func(_args: Dictionary) -> Dictionary:
+            MCPServer.notify_prompts_list_changed()
+            return _text("prompts changed"))
+    
+    MCPServer.register_function("test_streaming_elicitation",
+        "Asks for a name through an input request, never through a server request.",
+        {},
+        func(args: Dictionary) -> Dictionary:
+            var token = args["_meta"].get("progressToken")
+            if token != null:
+                MCPServer.send_progress(token, 1.0, 2.0)
+            var name = _accepted(MCPServer.get_input_response(args, "user_name"), "name")
+            if name == null:
+                return MCPServer.input_required({ "user_name": _elicit("What is your name?", { "name": { "type": "string" } }) })
+            return _text("Hello, %s!" % name),
+        {}, { "annotations": { "readOnlyHint": true } })
+    
+    MCPServer.register_function("test_logging_tool",
+        "Logs at info and warning for this call only (needs _meta logLevel on 2026-07-28).",
+        {},
+        func(args: Dictionary) -> Dictionary:
+            MCPServer.send_log_message("info", "info from test_logging_tool", "fixture", args)
+            MCPServer.send_log_message("warning", "warning from test_logging_tool", "fixture", args)
+            return _text("logged"),
+        {}, { "annotations": { "readOnlyHint": true } })
+    
+    MCPServer.register_function("json_schema_2020_12_tool",
+        "Tool with JSON Schema 2020-12 keywords.",
+        {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "$defs": { "address": { "$anchor": "addressDef", "type": "object",
+                "properties": { "street": { "type": "string" }, "city": { "type": "string" } } } },
+            "properties": {
+                "name": { "type": "string" },
+                "address": { "$ref": "#/$defs/address" },
+                "contactMethod": { "type": "string", "enum": ["phone", "email"] },
+                "phone": { "type": "string" },
+                "email": { "type": "string" }
+            },
+            "allOf": [{ "anyOf": [{ "required": ["phone"] }, { "required": ["email"] }] }],
+            "if": { "properties": { "contactMethod": { "const": "phone" } }, "required": ["contactMethod"] },
+            "then": { "required": ["phone"] },
+            "else": { "required": ["email"] },
+            "additionalProperties": false
+        },
+        func(args: Dictionary) -> Dictionary:
+            return _text("contact: " + str(args.get("name", ""))),
+        {}, { "annotations": { "readOnlyHint": true } })
+    
+    MCPServer.register_function("test_custom_header",
+        "Mirrors `region` into the Mcp-Param-Region header (x-mcp-header).",
+        {
+            "type": "object",
+            "properties": {
+                "region": { "type": "string", "x-mcp-header": "Region" },
+                "query": { "type": "string" }
+            },
+            "required": ["region"]
+        },
+        func(args: Dictionary) -> Dictionary:
+            return _text("region=" + str(args.get("region", ""))),
+        {}, { "annotations": { "readOnlyHint": true } })
+    
+    # Invalid x-mcp-header (space in the name): the registry must refuse it.
+    MCPServer.register_function("test_bad_header_tool", "Never registered.",
+        { "type": "object", "properties": { "city": { "type": "string", "x-mcp-header": "Bad Header" } } },
+        func(_args: Dictionary) -> Dictionary: return _text("unreachable"))
+
+func _register_input_required_fixtures() -> void:
+    var ask_name := { "user_name": _elicit("What is your name?", { "name": { "type": "string" } }) }
+    
+    MCPServer.register_function("test_input_required_result_elicitation", "Asks for a name, then greets.", {},
+        func(args: Dictionary) -> Dictionary:
+            var answer = MCPServer.get_input_response(args, "user_name")
+            if answer is Dictionary and answer.get("action") in ["decline", "cancel"]:
+                return _text("No name given.")
+            var name = _accepted(answer, "name")
+            if not (name is String):
+                return MCPServer.input_required(ask_name)
+            return _text("Hello, %s!" % name))
+    
+    MCPServer.register_function("test_input_required_result_sampling", "Asks the client's model a question.", {},
+        func(args: Dictionary) -> Dictionary:
+            var answer = MCPServer.get_input_response(args, "capital_question")
+            if answer == null:
+                return MCPServer.input_required({ "capital_question": _sample("What is the capital of France?", 100) })
+            return _text("The model said: " + _sampled_text(answer)))
+    
+    MCPServer.register_function("test_input_required_result_list_roots", "Asks for the client's roots.", {},
+        func(args: Dictionary) -> Dictionary:
+            var answer = MCPServer.get_input_response(args, "client_roots")
+            if not (answer is Dictionary) or not (answer.get("roots") is Array):
+                return MCPServer.input_required({ "client_roots": ROOTS_REQUEST })
+            var uris: Array = []
+            for root in answer["roots"]:
+                if root is Dictionary:
+                    uris.append(str(root.get("uri", "")))
+            return _text("Roots: " + ", ".join(uris)))
+    
+    MCPServer.register_function("test_input_required_result_request_state", "Round-trips requestState.", {},
+        func(args: Dictionary) -> Dictionary:
+            var state := MCPServer.get_request_state(args)
+            var answer = MCPServer.get_input_response(args, "confirm")
+            if state.get("step") != "confirm" or answer == null:
+                return MCPServer.input_required(
+                    { "confirm": _elicit("Please confirm", { "ok": { "type": "boolean" } }) },
+                    { "step": "confirm" })
+            return _text("state-ok: confirmed=%s" % str(_accepted(answer, "ok"))))
+    
+    MCPServer.register_function("test_input_required_result_multiple_inputs", "Asks for three things at once.", {},
+        func(args: Dictionary) -> Dictionary:
+            var all_requests := {
+                "user_name": _elicit("What is your name?", { "name": { "type": "string" } }),
+                "greeting": _sample("Generate a greeting", 50),
+                "client_roots": ROOTS_REQUEST
+            }
+            var responses := MCPServer.get_input_responses(args)
+            var missing := {}
+            for key in all_requests:
+                if not responses.has(key):
+                    missing[key] = all_requests[key]
+            if not missing.is_empty():
+                return MCPServer.input_required(missing, { "round": 1 })
+            return _text("%s / %s / %d roots" % [str(_accepted(responses["user_name"], "name")),
+                _sampled_text(responses["greeting"]), responses["client_roots"].get("roots", []).size()]))
+    
+    MCPServer.register_function("test_input_required_result_multi_round", "Asks twice, carrying state.", {},
+        func(args: Dictionary) -> Dictionary:
+            var state := MCPServer.get_request_state(args)
+            var stage := int(state.get("stage", 0))
+            if stage == 1:
+                var name = _accepted(MCPServer.get_input_response(args, "step1"), "name")
+                if name is String:
+                    return MCPServer.input_required(
+                        { "step2": _elicit("Step 2: What is your favorite color?", { "color": { "type": "string" } }) },
+                        { "stage": 2, "name": name })
+            elif stage == 2:
+                var color = _accepted(MCPServer.get_input_response(args, "step2"), "color")
+                if color is String:
+                    return _text("%s likes %s." % [state.get("name", "?"), color])
+                return MCPServer.input_required(
+                    { "step2": _elicit("Step 2: What is your favorite color?", { "color": { "type": "string" } }) }, state)
+            return MCPServer.input_required(
+                { "step1": _elicit("Step 1: What is your name?", { "name": { "type": "string" } }) }, { "stage": 1 }))
+    
+    MCPServer.register_function("test_input_required_result_tampered_state", "Signs its requestState.", {},
+        func(args: Dictionary) -> Dictionary:
+            var state := MCPServer.get_request_state(args)
+            if state.get("issued") != true or MCPServer.get_input_response(args, "confirm") == null:
+                return MCPServer.input_required(
+                    { "confirm": _elicit("Please confirm", { "ok": { "type": "boolean" } }) }, { "issued": true })
+            return _text("state verified"))
+    
+    MCPServer.register_function("test_input_required_result_capabilities", "Only asks for what the client supports.", {},
+        func(args: Dictionary) -> Dictionary:
+            if not MCPServer.get_input_responses(args).is_empty():
+                return _text("got %d answers" % MCPServer.get_input_responses(args).size())
+            var requests := {}
+            if MCPServer.client_supports(args, "elicitation"):
+                requests["user_name"] = _elicit("What is your name?", { "name": { "type": "string" } })
+            if MCPServer.client_supports(args, "sampling"):
+                requests["greeting"] = _sample("Generate a greeting", 50)
+            if MCPServer.client_supports(args, "roots"):
+                requests["client_roots"] = ROOTS_REQUEST
+            if requests.is_empty():
+                return _text("The client supports no input requests.")
+            return MCPServer.input_required(requests))
+
+func _register_task_extension_fixtures() -> void:
+    MCPServer.register_function("greet", "Says hello.",
+        { "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] },
+        func(args: Dictionary) -> Dictionary:
+            return _text("Hello, %s!" % str(args.get("name", ""))),
+        {}, { "annotations": { "readOnlyHint": true } })
+    
+    MCPServer.register_function("slow_compute", "Works for `seconds` seconds. Task-capable; stops when cancelled.",
+        { "type": "object", "properties": { "seconds": { "type": "number", "default": 1 } } },
+        func(args: Dictionary) -> Dictionary:
+            var deadline := Time.get_ticks_msec() + int(float(args.get("seconds", 1)) * 1000.0)
+            while Time.get_ticks_msec() < deadline:
+                if not MCPServer.is_request_active(args):
+                    _task_cleanups += 1 # visible through test_task_cleanups
+                    return _text("stopped")
+                await get_tree().process_frame
+            return _text("Computed in %s s" % str(args.get("seconds", 1))),
+        {}, { "taskSupport": "optional", "annotations": { "readOnlyHint": true } })
+    
+    MCPServer.register_function("failing_job", "Fails with a tool error after about a second. Task only.", {},
+        func(_args: Dictionary) -> Dictionary:
+            await get_tree().create_timer(1.0).timeout
+            return { "isError": true, "content": [{ "type": "text", "text": "The job failed." }] },
+        {}, { "taskSupport": "required" })
+    
+    MCPServer.register_function("protocol_error_job", "Ends with a protocol error (the task fails).", {},
+        func(_args: Dictionary) -> Dictionary:
+            await get_tree().process_frame
+            return MCPServer.protocol_error(MCPServer.ErrorCode.INTERNAL_ERROR, "Simulated server failure"),
+        {}, { "taskSupport": "optional" })
+    
+    var confirm := { "confirm": _elicit("Delete the item?", { "confirm": { "type": "boolean" } }) }
+    MCPServer.register_function("confirm_delete", "Asks before deleting. Waits inside a task.", {},
+        func(args: Dictionary) -> Dictionary:
+            var answers: Dictionary
+            if MCPServer.get_task_id(args) != "":
+                answers = await MCPServer.request_input(args, confirm)
+            else:
+                answers = MCPServer.get_input_responses(args)
+                if not answers.has("confirm"):
+                    return MCPServer.input_required(confirm)
+            return _text("Deleted." if _accepted(answers.get("confirm"), "confirm") == true else "Kept."),
+        {}, { "taskSupport": "optional", "annotations": { "destructiveHint": true } })
+    
+    MCPServer.register_function("multi_input", "Asks two questions at once inside a task.", {},
+        func(args: Dictionary) -> Dictionary:
+            var answers = await MCPServer.request_input(args, {
+                "first": _elicit("First value?", { "value": { "type": "string" } }),
+                "second": _elicit("Second value?", { "value": { "type": "string" } })
+            })
+            return _text("first=%s second=%s" % [str(_accepted(answers.get("first"), "value")), str(_accepted(answers.get("second"), "value"))]),
+        {}, { "taskSupport": "optional" })
+    
+    MCPServer.register_function("test_tool_with_task", "Asks for a name (MRTR), then finishes as a task.", {},
+        func(args: Dictionary) -> Dictionary:
+            var name = _accepted(MCPServer.get_input_response(args, "user_name"), "name")
+            if not (name is String):
+                return MCPServer.input_required({ "user_name": _elicit("What is your name?", { "name": { "type": "string" } }) })
+            await get_tree().create_timer(0.2).timeout
+            return _text("Hello, %s! (finished as a task)" % name),
+        {}, { "taskSupport": "required" })
+
 func _clone_dynamic_tool(tool: DynamicMCPTool) -> DynamicMCPTool:
     return DynamicMCPTool.new(tool._tool_name, tool._description, tool._schema, tool._target, tool._metadata, tool._options)
 
@@ -338,7 +634,7 @@ func _register_conformance_tools() -> void:
             }
     )
     
-    # H. Tool with Progress
+    # H. Tool with Progress: 0/100, 50/100, 100/100 about 50 ms apart
     MCPServer.register_function(
         "test_tool_with_progress",
         "Sends progress updates during execution.",
@@ -346,9 +642,10 @@ func _register_conformance_tools() -> void:
         func(args: Dictionary) -> Dictionary:
             var meta = args.get("_meta", {})
             var token = meta.get("progressToken")
-            if token != null:
-                for i in range(3):
-                    MCPServer.send_progress(token, float(i + 1), 3.0)
+            for i in range(3):
+                if token != null:
+                    MCPServer.send_progress(token, float(i * 50), 100.0)
+                if i < 2:
                     await get_tree().create_timer(0.05).timeout
             return {
                 "isError": false,
