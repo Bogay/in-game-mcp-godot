@@ -10,6 +10,7 @@ This project is inspired by [InGameMCP](https://github.com/yayapipi/InGameMCP), 
 
 - **Current MCP Spec, both eras:** Speaks the stateless **`2026-07-28`** protocol (`server/discover`, per-request `_meta`, `subscriptions/listen`, input requests through `InputRequiredResult`, the **tasks extension**, caching hints, `Mcp-*` header checks) and the session-based `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` protocols on the same endpoint. Supports tool titles, behaviour annotations, structured output (`outputSchema` / `structuredContent`) and **tasks** for tool calls that finish on game events. Also server instructions, resource templates with completions, resource subscriptions, log levels and icons.
 - **Game-wide tools:** screenshots, simulated input, pause/speed/frame stepping and engine log capture, ready to register. Allowlisted node properties and methods (`expose_property` / `expose_method`) let a model tweak the game without reaching anything else.
+- **Agent Skills:** serve `SKILL.md` folders as `skill://` resources with the **skills extension** (`skills/list`, `skills/get`, `resources/directory/read`, SHA-256 digests). Ships a "play-test a Godot game" skill; the demos ship strategy and writing skills.
 - **Game events:** the **events extension** (`events/list`, `events/poll`, `events/stream`) delivers game events with filters and resumable cursors; older clients read the same events with the `poll_game_events` tool.
 - **Dual Transport Layers:** Supports standard Server-Sent Events (**SSE** over HTTP) and raw **WebSockets** (configurable in Inspector or via `--mcp-transport`).
 - **Dynamic Tool Registry (`notifications/tools/list_changed`):** Fully supports runtime changes to capabilities. Instantly alerts external clients of tool additions or removals to trigger real-time rediscovery.
@@ -34,6 +35,7 @@ res://
 │   ├── modern_features_test.mjs     # Checks 2026-07-28 features and the bridges between eras
 │   ├── game_tools_test.mjs          # Checks game-wide tools, exposed members and game events
 │   ├── vn_input_test.mjs            # Checks the visual novel's input requests and reader waits
+│   ├── skills_test.mjs              # Checks skills: digests, dynamic skills, directories, legacy reads
 │   └── aoe_tasks_test.mjs           # Checks task-capable AoE tools in the real game
 ├── bin/                             # Optional repo-local Godot binary (git-ignored)
 └── addons/mcp_server/
@@ -56,6 +58,7 @@ res://
     │   ├── mcp_event_hub.gd         # Game events: types, ring buffers, cursors, push streams
     │   ├── mcp_exposure.gd          # Allowlist of node properties/methods AI may use
     │   ├── mcp_log_capture.gd       # Logger that keeps recent engine errors/warnings (Godot 4.5+)
+    │   ├── mcp_skill_registry.gd    # Agent Skills: SKILL.md folders, digests, directory reads
     │   ├── mcp_variant.gd           # Variant <-> JSON conversion (Vector2 as [x, y], Color ...)
     │   ├── mcp_resource.gd          # Base class interface for static script resources
     │   ├── mcp_resource_registry.gd # Dynamic and static resource manager
@@ -69,6 +72,9 @@ res://
     │   ├── tool_simulate_input.gd   # simulate_input: actions, keys, mouse via Input.parse_input_event
     │   ├── tool_time_control.gd     # control_time: pause, speed, step frames
     │   └── tool_get_logs.gd         # get_game_logs: captured errors and warnings, paged
+    │
+    ├── skills/
+    │   └── godot-playtest/          # Agent Skill: how to play-test a game through this server
     │
     └── examples/                    # Integration references & Playable demos
         ├── sample_registration.gd   # Standard tool/group/resource registration reference
@@ -122,7 +128,7 @@ A short mystery ("The Dark Lamp at Gull Point") where the AI acts as a co-writer
 - **Manual controls:** Click choices to read the story. Choices that point at unwritten scenes show as "not written yet".
 - **Asking the reader:** `vn_ask_reader` shows the scene's available choices to the person using the AI client (an input request: elicitation) and takes the one they pick; if the story moved meanwhile, it asks again about the new scene. `vn_wait_for_reader` waits for the in-game reader to click a choice; as a task it waits as long as needed.
 - **AI hooks:** Read and play the story (`vn_get_current`, `vn_choose`, `vn_jump`), list nodes with pagination (`vn_list_nodes`, which also returns `missing_targets`), and write new content (`vn_write_node`, `vn_add_choice`, `vn_add_character`). Seed nodes cannot be overwritten.
-- **Resources:** Story nodes are read through the resource template `vn://node/{id}` (node ids complete via `completion/complete`), and clients subscribed to a node get `notifications/resources/updated` when it is rewritten or gains a choice. Also `vn://characters` and `vn://writing-guide`. The story is capped at 60 nodes to protect the context window.
+- **Resources:** Story nodes are read through the resource template `vn://node/{id}` (node ids complete via `completion/complete`), and clients subscribed to a node get `notifications/resources/updated` when it is rewritten or gains a choice. Also `vn://characters`, and the writing guide as the Agent Skill `skill://gull-point/vn-writing/SKILL.md`. The story is capped at 60 nodes to protect the context window.
 
 ### Optional: MoldGodot visuals
 
@@ -547,6 +553,32 @@ training_finished.connect(func(building, unit_type, unit):
 - The last 256 occurrences per type are kept, so clients can resume from their cursor. A cursor from before a restart, or older than the buffer, reports `truncated: true`.
 - `register_event` / `unregister_event` send `notifications/events/list_changed` to listen streams that asked for `eventsListChanged`. Unregistering ends push streams of that type.
 
+### 8. Agent Skills
+
+[Agent Skills](https://agentskills.io/specification) teach a model how to use your game: which tool to call first, a strategy, a test routine. A skill is a folder with a `SKILL.md` (YAML frontmatter with `name` and `description`, then Markdown) and optional supporting files:
+
+```text
+res://addons/mcp_server/examples/skills/aoe-strategy/
+└── SKILL.md
+res://addons/mcp_server/skills/godot-playtest/
+├── SKILL.md
+└── references/report-template.md
+```
+
+```gdscript
+MCPServer.register_skill_directory("res://addons/mcp_server/skills/godot-playtest")   # skill://godot-playtest/SKILL.md
+MCPServer.register_skill_directory("res://my_game/skills/boss-guide", "my-game")      # skill://my-game/boss-guide/SKILL.md
+MCPServer.register_skills_in("res://my_game/skills", "my-game")                      # every subfolder with a SKILL.md
+MCPServer.register_skill("my-game", { "SKILL.md": text, "notes.md": more_text })     # from memory
+MCPServer.register_dynamic_skill("my-game", func(): return { "SKILL.md": build_text() })  # rebuilt on every read
+MCPServer.unregister_skill("my-game/boss-guide")
+```
+
+- The folder name must equal the frontmatter `name` (lowercase letters, digits, single hyphens, max 64). Invalid skills are refused with an error. Frontmatter supports one-line values, quoted strings, and one level of nesting such as `metadata:`.
+- Files are read and SHA-256 digested at registration; limits are 512 files and 16 MiB per skill. Dynamic skills are listed with `resources: "dynamic"` (no digests), so some clients will not load them.
+- `2026-07-28` clients get `skills/list`, `skills/get` and `resources/directory/read`. Every client can read the files with `resources/read`, and each `SKILL.md` is in `resources/list`. Point to skills from your `instructions`, as the demos do.
+- **Exports:** `.md` files are not resources, so Godot leaves them out of exported games. Add `*.md` (and your other skill file types) to the export preset's *Filters to export non-resource files* (`include_filter`).
+
 ### Error codes
 
 Use the names in [`MCPErrorCode`](addons/mcp_server/core/mcp_error_codes.gd) (also `MCPServer.ErrorCode`) instead of numbers:
@@ -623,6 +655,9 @@ The server supports standard JSON-RPC 2.0 frames:
 | `tasks/cancel` | Request | Cancels a running task. |
 | `notifications/tasks/status` | Notification | `2025-11-25`: sent when a task's status or message changes. |
 | `notifications/tasks` | Notification | `2026-07-28` extension: the same, on listen streams that asked for the task. |
+| `skills/list` | Request | Skills extension: every skill with its frontmatter and file digests. |
+| `skills/get` | Request | Skills extension: one skill entry by its `SKILL.md` URI. |
+| `resources/directory/read` | Request | Skills extension: direct children of a `skill://` directory. |
 | `events/list` | Request | Events extension: event types with input and payload schemas. |
 | `events/poll` | Request | Events extension: events after a cursor (filtered by arguments). |
 | `events/stream` | Request | Events extension: push stream of events, heartbeats and gap notices. |
@@ -638,7 +673,7 @@ Ensure that all tools adhere strictly to the JSON Schema specification using the
 ./run_conformance_tests.sh
 ```
 
-The script will launch Godot in headless mode, trigger `conformance_mode` to load mockup entities, and execute the official `@modelcontextprotocol/conformance` test suite. It runs it twice: the stable release for the session-based protocols, and the pre-release (installed as `conformance-next`) with `--requirements 2026-07-28`, which also covers input requests and the tasks extension. [`tests/modern_features_test.mjs`](tests/modern_features_test.mjs) adds checks for listen streams, logs and progress on response streams, cancellation, signed state and the bridge that lets older clients answer input requests. [`tests/game_tools_test.mjs`](tests/game_tools_test.mjs) checks the game-wide tools, exposed members and the events extension, and [`tests/vn_input_test.mjs`](tests/vn_input_test.mjs) runs the visual novel on port 9092 to check input requests in both eras and waiting for the reader. It then runs [`tests/spec_features_test.mjs`](tests/spec_features_test.mjs), which checks version negotiation, tool annotations, structured output, batching, the HTTP session lifecycle and tasks with the official SDK client. Finally it starts the AoE demo on port 9091 and runs [`tests/aoe_tasks_test.mjs`](tests/aoe_tasks_test.mjs) against the real game simulation.
+The script will launch Godot in headless mode, trigger `conformance_mode` to load mockup entities, and execute the official `@modelcontextprotocol/conformance` test suite. It runs it twice: the stable release for the session-based protocols, and the pre-release (installed as `conformance-next`) with `--requirements 2026-07-28`, which also covers input requests and the tasks extension. [`tests/modern_features_test.mjs`](tests/modern_features_test.mjs) adds checks for listen streams, logs and progress on response streams, cancellation, signed state and the bridge that lets older clients answer input requests. [`tests/game_tools_test.mjs`](tests/game_tools_test.mjs) checks the game-wide tools, exposed members and the events extension, [`tests/skills_test.mjs`](tests/skills_test.mjs) checks skills (the three `sep-2640-skills-*` conformance scenarios also run), and [`tests/vn_input_test.mjs`](tests/vn_input_test.mjs) runs the visual novel on port 9092 to check input requests in both eras and waiting for the reader. It then runs [`tests/spec_features_test.mjs`](tests/spec_features_test.mjs), which checks version negotiation, tool annotations, structured output, batching, the HTTP session lifecycle and tasks with the official SDK client. Finally it starts the AoE demo on port 9091 and runs [`tests/aoe_tasks_test.mjs`](tests/aoe_tasks_test.mjs) against the real game simulation.
 
 The script looks for Godot in this order:
 

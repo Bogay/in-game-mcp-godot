@@ -129,6 +129,14 @@ The server utilizes a decoupled architecture routing requests to specialized reg
   * Emit events from the game-event signals (VISUAL_GUIDELINES §2.2), not from tool code. Keep payloads to ids, types, owners and positions; tools give the details.
   * Unregister a scene's event types and tools in `_exit_tree`.
 
+### J. Agent Skills
+* **Constraint:** Skills reach the model as instructions, and clients verify them by digest.
+* **Standard:**
+  * Keep game knowledge (strategies, routines, writing rules) in `SKILL.md` folders, not in long tool descriptions or ad-hoc resources. Point to them from `instructions`.
+  * The folder name equals the frontmatter `name`. Write frontmatter values on one line (no `|` or `>` blocks).
+  * Register a scene's skills in `_ready` and `unregister_skill()` them in `_exit_tree`.
+  * Never generate skill text from untrusted input. Prefer static skills; use `register_dynamic_skill` only for live data.
+
 ---
 
 ## 5. Directory & File Structure
@@ -143,6 +151,7 @@ res://
 │   ├── modern_features_test.mjs     # 2026-07-28 checks and the bridges between protocol eras
 │   ├── game_tools_test.mjs          # Game-wide tools, exposed members and the events extension
 │   ├── vn_input_test.mjs            # Visual novel input requests and reader waits (port 9092)
+│   ├── skills_test.mjs              # Skills: digests, dynamic skills, directories, legacy reads
 │   ├── lib/mcp_http.mjs             # Raw 2026-07-28 HTTP helpers shared by the tests
 │   └── aoe_tasks_test.mjs           # Task checks against the running AoE demo (port 9091)
 ├── bin/                             # Optional repo-local Godot binary (git-ignored, tried first by the test runner)
@@ -167,6 +176,7 @@ res://
         │   ├── mcp_event_hub.gd           # Events extension: event types, ring buffers, cursors, push streams
         │   ├── mcp_exposure.gd            # Allowlisted node properties/methods (expose_property / expose_method)
         │   ├── mcp_log_capture.gd         # Logger keeping recent engine errors/warnings (Godot 4.5+)
+        │   ├── mcp_skill_registry.gd      # Agent Skills: SKILL.md folders, digests, directory reads
         │   ├── mcp_variant.gd             # Variant <-> JSON conversion shared by tools
         │   ├── mcp_resource.gd            # Base class interface for static script resources
         │   ├── mcp_resource_registry.gd   # Handles static/dynamic resource registry
@@ -180,6 +190,8 @@ res://
         │   ├── tool_simulate_input.gd # Actions, keys and mouse through Input.parse_input_event
         │   ├── tool_time_control.gd # Pause, time scale, frame stepping
         │   └── tool_get_logs.gd     # Captured engine errors and warnings
+        │
+        ├── skills/godot-playtest/   # Agent Skill shipped with the addon (play-testing routine)
         │
         └── examples/                # Demo configurations & scenes
             ├── VISUAL_GUIDELINES.md       # How demos build visuals, motion and effects
@@ -195,6 +207,7 @@ res://
             ├── card_battle_demo.gd        # Phase-scoped tools & MCP App card table
             ├── visual_novel_demo.tscn     # Visual novel scene (AI co-writer)
             ├── visual_novel_demo.gd       # Story graph, per-node resources & writing tools
+            ├── skills/                    # Demo Agent Skills: aoe-strategy, card-battle-tactics, vn-writing
             ├── mold_skins/                # Optional MoldGodot visuals, loaded only when addons/mold/ exists
             │   ├── mold_skins.gd          # Loader, availability check & in-game credit
             │   ├── card_battle_mold_skin.gd
@@ -321,4 +334,10 @@ func expose_method(node: Node, method: String, description: String = "") -> void
 func register_event(event_name: String, description: String, payload_schema: Dictionary, input_schema: Dictionary = {}, filter: Callable = Callable()) -> void
 func emit_event(event_name: String, data: Dictionary, event_id: String = "") -> void
 func register_event_poll_tool() -> void
+
+# Agent Skills (skill://<prefix>/<name>/...)
+func register_skill_directory(res_dir: String, prefix: String = "") -> String
+func register_skill(prefix: String, files: Dictionary) -> String
+func register_dynamic_skill(prefix: String, build: Callable) -> String
+func unregister_skill(skill_path: String) -> void
 ```
