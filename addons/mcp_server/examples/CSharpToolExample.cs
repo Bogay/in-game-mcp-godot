@@ -68,7 +68,7 @@ public partial class CSharpToolExample : Node
         
         if (verbose)
         {
-            details["locale_feedback"] = OS.GetLocaleFocus();
+            details["locale_language"] = OS.GetLocaleLanguage();
             details["model_name"] = OS.GetModelName();
         }
 
@@ -77,7 +77,7 @@ public partial class CSharpToolExample : Node
             new Dictionary
             {
                 { "type", "text" },
-                { "text", Json.SchemaStringify(details) }
+                { "text", Json.Stringify(details) }
             }
         };
 
