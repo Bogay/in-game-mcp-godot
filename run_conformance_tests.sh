@@ -59,11 +59,13 @@ start_godot res://addons/mcp_server/examples/visual_novel_demo.tscn 9092 godot_v
 # The MCP App demo runs with a bearer token (it then listens on all interfaces).
 APP_TOKEN="test-token-$RANDOM$RANDOM"
 start_godot res://addons/mcp_server/examples/mcp_app_demo.tscn 9093 godot_app_test_run.log "$APP_TOKEN"
+start_godot res://tests/godot/qol_server.tscn 9096 godot_qol_test_run.log
 wait_for_port 9090
 wait_for_port 9091
 wait_for_port 9092
 wait_for_port 9093
-echo "Godot servers started on ports 9090 (conformance runner), 9091 (AoE demo), 9092 (visual novel) and 9093 (MCP App demo)."
+wait_for_port 9096
+echo "Godot servers started on ports 9090 (conformance runner), 9091 (AoE demo), 9092 (visual novel), 9093 (MCP App demo) and 9096 (QoL test scene)."
 
 echo "Running Model Context Protocol conformance tests..."
 # Run the @modelcontextprotocol/conformance server tests
@@ -127,10 +129,14 @@ run_godot_script res://tests/godot/duck_contract_test.gd > godot_duck_test_run.l
 DUCK_EXIT_CODE=$?
 grep -E "✓|✗|checks? passed|check\(s\) failed" godot_duck_test_run.log
 
-# Quality-of-life core helpers (no server)
+# Quality-of-life core helpers (no server) and end-to-end QoL scene
 echo "Running QoL unit checks..."
 run_godot_script res://tests/godot/qol_unit_test.gd
 QOL_UNIT_EXIT_CODE=$?
+
+echo "Running QoL end-to-end checks..."
+node tests/qol_test.mjs http://127.0.0.1:9096/sse
+QOL_E2E_EXIT_CODE=$?
 
 # C# examples compile against GodotSharp (skipped when dotnet is not installed)
 echo "Running the C# compile check..."
@@ -142,7 +148,7 @@ echo "Running GDExtension (Rust) checks..."
 tests/gdextension/build_and_test.sh
 GDEXT_EXIT_CODE=$?
 
-for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE $APP_EXIT_CODE $WEBMCP_EXIT_CODE $DUCK_EXIT_CODE $QOL_UNIT_EXIT_CODE $CSHARP_EXIT_CODE $GDEXT_EXIT_CODE; do
+for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE $APP_EXIT_CODE $WEBMCP_EXIT_CODE $DUCK_EXIT_CODE $QOL_UNIT_EXIT_CODE $QOL_E2E_EXIT_CODE $CSHARP_EXIT_CODE $GDEXT_EXIT_CODE; do
     if [ $TEST_EXIT_CODE -eq 0 ]; then
         TEST_EXIT_CODE=$code
     fi
