@@ -992,9 +992,9 @@ func _legacy_tools_call(session_id: String, id: Variant, params: Dictionary, con
         tool_name = ""
     if tool_name == "":
         return _make_error_dict(id, ErrorCode.INVALID_PARAMS, "Invalid params: Missing tool name")
-    if not tool_registry.available_tools.has(tool_name):
+    var tool = tool_registry.get_visible_tool(tool_name)
+    if tool == null:
         return _make_error_dict(id, ErrorCode.INVALID_PARAMS, "Unknown tool: %s" % tool_name)
-    var tool = tool_registry.available_tools[tool_name]
     
     # Task-augmented call (2025-11-25): answer now, run the tool in the background.
     var task_params = params.get("task")
@@ -1398,9 +1398,9 @@ func _modern_tools_call(id: Variant, params: Dictionary, meta: Dictionary, caps:
     var tool_name = params.get("name", "")
     if not (tool_name is String) or tool_name == "":
         return _modern_error(id, ErrorCode.INVALID_PARAMS, "Invalid params: Missing tool name", null, context)
-    if not tool_registry.available_tools.has(tool_name):
+    var tool = tool_registry.get_visible_tool(tool_name)
+    if tool == null:
         return _modern_error(id, ErrorCode.INVALID_PARAMS, "Unknown tool: %s" % tool_name, null, context)
-    var tool = tool_registry.available_tools[tool_name]
     
     var input_responses := {}
     if params.has("inputResponses"):

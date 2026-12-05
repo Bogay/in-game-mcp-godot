@@ -95,6 +95,7 @@ func _run() -> void:
     await _test_call_context()
     await _test_register_method()
     await _test_middleware_timeout_history()
+    await _test_visibility_and_owners()
 
     print("\nAll QoL unit checks passed." if failures == 0 else "\n%d check(s) failed." % failures)
     quit(1 if failures > 0 else 0)
@@ -477,6 +478,75 @@ func _test_middleware_timeout_history() -> void:
         if t is Node:
             t.free()
     server.free()
+
+func _test_visibility_and_owners() -> void:
+    print("Visibility, read-only mode, owners & freed pruning")
+    var reg = ToolRegistry.new()
+    var res_reg = ResourceRegistry.new()
+    var changes := [0]
+    reg.tools_changed.connect(func(): changes[0] += 1)
+
+    reg.register_function("look", "Looks.", { "type": "object", "properties": {} },
+        func(_a): return Result.text("seen"), {},
+        { "annotations": { "readOnlyHint": true }, "tags": ["inspect", "common"] })
+    reg.register_function("attack", "Attacks.", { "type": "object", "properties": {} },
+        func(_a): return Result.text("hit"), {},
+        { "annotations": { "destructiveHint": true }, "tags": ["combat", "common"] })
+    reg.register_function("unannotated", "Old tool.", { "type": "object", "properties": {} },
+        func(_a): return Result.text("old"))
+
+    check("all three tools start enabled and listed",
+        reg.cached_manifests.size() == 3 and reg.is_tool_enabled("attack"), reg.cached_manifests.size())
+
+    var before_changes: int = changes[0]
+    reg.set_tool_enabled("attack", false)
+    check("set_tool_enabled hides one tool and emits tools_changed",
+        not reg.is_tool_enabled("attack")
+        and reg.get_visible_tool("attack") == null
+        and reg.cached_manifests.size() == 2
+        and changes[0] > before_changes)
+
+    reg.set_tool_enabled("attack", true)
+    reg.set_tag_enabled("combat", false)
+    check("set_tag_enabled hides tagged tools",
+        not reg.is_tool_enabled("attack") and reg.is_tool_enabled("look") and reg.cached_manifests.size() == 2)
+    reg.set_tag_enabled("combat", true)
+    check("re-enabling tag restores tool", reg.is_tool_enabled("attack") and reg.cached_manifests.size() == 3)
+
+    reg.set_read_only_mode(true)
+    check("read_only_mode keeps only readOnlyHint == true tools",
+        reg.is_tool_enabled("look")
+        and not reg.is_tool_enabled("attack")
+        and not reg.is_tool_enabled("unannotated")
+        and reg.cached_manifests.size() == 1, reg.cached_manifests)
+    reg.set_read_only_mode(false)
+    check("disabling read_only_mode restores all tools", reg.cached_manifests.size() == 3)
+
+    # Owner-bound tool and resource
+    var owner := Node.new()
+    root.add_child(owner)
+    reg.register_function("owned_tool", "Owned.", { "type": "object", "properties": {} },
+        func(_a): return Result.text("hi"), {}, { "owner": owner })
+    res_reg.register_dynamic_resource("test://owned", "Owned", "text/plain", "", func(): return "ok", { "owner": owner })
+    check("owner-bound tool and resource are registered",
+        reg.available_tools.has("owned_tool") and res_reg.available_resources.has("test://owned"))
+
+    root.remove_child(owner)
+    check("removing owner from tree unregisters owned tool and resource",
+        not reg.available_tools.has("owned_tool") and not res_reg.available_resources.has("test://owned"))
+    owner.free()
+
+    # Pruning freed Node tools
+    var node_tool := DynamicMCPTool.new("ephemeral", "Freed soon.", { "type": "object", "properties": {} }, func(_a): return Result.text("x"))
+    reg.register_tool(node_tool)
+    check("node tool registered", reg.get_visible_tool("ephemeral") == node_tool)
+    node_tool.free()
+    check("freed node tool is pruned safely on lookup",
+        reg.get_visible_tool("ephemeral") == null and not reg.available_tools.has("ephemeral"))
+
+    for t in reg.available_tools.values():
+        if t is Node and is_instance_valid(t):
+            t.free()
 
 func _has_error(errs: PackedStringArray, needle: String) -> bool:
     for e in errs:

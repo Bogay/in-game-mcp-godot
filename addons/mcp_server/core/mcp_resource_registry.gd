@@ -31,8 +31,8 @@ class TemplateEntry extends RefCounted:
 const DynamicMCPResourceClass = preload("res://addons/mcp_server/dynamic_mcp_resource.gd")
 const ToolRegistry = preload("res://addons/mcp_server/core/mcp_tool_registry.gd")
 
-func register_resource(resource: Object) -> void:
-    if not resource:
+func register_resource(resource: Object, options: Dictionary = {}) -> void:
+    if not is_instance_valid(resource):
         push_error("[MCP Resource Registry] Cannot register null resource.")
         return
     if not (resource.has_method("get_uri") or resource.has_method("GetUri")):
@@ -44,10 +44,14 @@ func register_resource(resource: Object) -> void:
         push_error("[MCP Resource Registry] Resource %s has an empty URI." % resource.get_class())
         return
     available_resources[uri] = resource
+    _bind_owner(resource, options)
     _rebuild_manifests()
 
 func unregister_resource(resource: Object) -> void:
     if not resource:
+        return
+    if not is_instance_valid(resource):
+        _rebuild_manifests()
         return
     var uri = _get_duck_uri(resource)
     if available_resources.get(uri) == resource:
@@ -62,7 +66,20 @@ func unregister_uri(uri: String) -> void:
 func register_dynamic_resource(uri: String, name: String, mime_type: String, desc: String, read_callback: Callable, options: Dictionary = {}) -> void:
     var dynamic_res = DynamicMCPResourceClass.new(uri, name, mime_type, desc, read_callback, options)
     available_resources[uri] = dynamic_res
+    _bind_owner(dynamic_res, options)
     _rebuild_manifests()
+
+func _bind_owner(resource: Object, options: Dictionary) -> void:
+    var owner = options.get("owner")
+    if owner is Node and is_instance_valid(owner):
+        var weak_res := weakref(resource)
+        owner.tree_exiting.connect(func():
+            var r = weak_res.get_ref()
+            if r != null:
+                unregister_resource(r)
+            else:
+                _rebuild_manifests()
+        , CONNECT_ONE_SHOT)
 
 ## Registers a parameterized resource. read_callback receives the URI variables:
 ##   register_resource_template("vn://node/{id}", "Story node", "application/json", "...",

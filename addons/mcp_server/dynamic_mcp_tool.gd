@@ -2,7 +2,7 @@ extends MCPTool
 class_name DynamicMCPTool
 
 ## Keys accepted in the `options` Dictionary of register_function().
-const OPTION_KEYS: PackedStringArray = ["title", "annotations", "outputSchema", "taskSupport", "icons", "validate", "timeout_sec"]
+const OPTION_KEYS: PackedStringArray = ["title", "annotations", "outputSchema", "taskSupport", "icons", "validate", "timeout_sec", "tags", "owner"]
 
 var _tool_name: String
 var _description: String

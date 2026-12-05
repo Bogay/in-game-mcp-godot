@@ -16,6 +16,16 @@ var cached_manifests: Array = []
 ## When true, every tool's arguments are validated against its inputSchema before execute().
 var validate_arguments: bool = false
 
+## When true, only tools with annotations.readOnlyHint == true are visible or callable.
+var read_only_mode: bool = false
+
+## Per-tool tags: tool_name -> PackedStringArray
+var _tool_tags: Dictionary = {}
+## Disabled tool names: tool_name -> true
+var _disabled_tools: Dictionary = {}
+## Disabled tag names: tag -> true
+var _disabled_tags: Dictionary = {}
+
 ## Parameters mirrored into Mcp-Param-* headers: tool_name -> [{ "name": String, "path": Array }]
 var _param_headers: Dictionary = {}
 
@@ -126,8 +136,8 @@ func _init() -> void:
     _tool_name_regex = RegEx.new()
     _tool_name_regex.compile("^[a-zA-Z0-9_-]+$")
 
-func register_tool(tool: Object) -> void:
-    if not tool:
+func register_tool(tool: Object, options: Dictionary = {}) -> void:
+    if not is_instance_valid(tool):
         push_error("[MCP Tool Registry] Cannot register null tool.")
         return
     if not ((tool.has_method("execute") or tool.has_method("Execute")) and (tool.has_method("get_tool_name") or tool.has_method("GetToolName"))):
@@ -140,22 +150,29 @@ func register_tool(tool: Object) -> void:
     if not _check_param_headers(tool_name, tool):
         return
     available_tools[tool_name] = tool
+    _apply_tool_options(tool_name, tool, options)
     _rebuild_manifests()
 
 func unregister_tool(tool: Object) -> void:
     if not tool:
         return
+    if not is_instance_valid(tool):
+        prune_freed()
+        return
     var tool_name = _get_duck_tool_name(tool)
     if available_tools.has(tool_name) and available_tools[tool_name] == tool:
         available_tools.erase(tool_name)
+        _tool_tags.erase(tool_name)
         _rebuild_manifests()
 
 func unregister_tool_name(tool_name: String) -> void:
     if available_tools.has(tool_name):
         available_tools.erase(tool_name)
+        _tool_tags.erase(tool_name)
         _rebuild_manifests()
 
-## options: optional "title" (String), "annotations" (Dictionary) and "outputSchema" (Dictionary).
+## options: optional "title", "annotations", "outputSchema", "taskSupport", "icons",
+## "validate", "timeout_sec", "tags" (Array of Strings), "owner" (Node).
 func register_function(tool_name: String, desc: String, schema: Dictionary, target: Callable, metadata: Dictionary = {}, options: Dictionary = {}) -> void:
     if not _validate_tool_name(tool_name):
         push_error("[MCP Tool Registry] Function registration failed. Tool name '%s' must match '^[a-zA-Z0-9_-]{1,64}$'." % tool_name)
@@ -165,12 +182,109 @@ func register_function(tool_name: String, desc: String, schema: Dictionary, targ
         return
     var replacing = available_tools.has(tool_name)
     available_tools[tool_name] = dynamic_tool
-    if replacing:
-        # Rebuild so the old manifest is not listed twice under the same name.
+    _apply_tool_options(tool_name, dynamic_tool, options)
+    if replacing or not is_tool_enabled(tool_name):
         _rebuild_manifests()
         return
     cached_manifests.append(_get_duck_manifest(dynamic_tool))
     tools_changed.emit()
+
+func _apply_tool_options(tool_name: String, tool: Object, options: Dictionary) -> void:
+    var raw_tags = options.get("tags")
+    if raw_tags is Array and not raw_tags.is_empty():
+        var tags := PackedStringArray()
+        for t in raw_tags:
+            tags.append(str(t))
+        _tool_tags[tool_name] = tags
+    else:
+        _tool_tags.erase(tool_name)
+    var owner = options.get("owner")
+    if owner is Node and is_instance_valid(owner):
+        var weak_tool := weakref(tool)
+        owner.tree_exiting.connect(func():
+            var t = weak_tool.get_ref()
+            if t != null:
+                unregister_tool(t)
+            else:
+                prune_freed()
+        , CONNECT_ONE_SHOT)
+
+## Enables or disables one tool by name. Sends tools_changed when visibility changes.
+func set_tool_enabled(tool_name: String, enabled: bool) -> void:
+    var was_disabled := _disabled_tools.has(tool_name)
+    if enabled:
+        if not was_disabled:
+            return
+        _disabled_tools.erase(tool_name)
+    else:
+        if was_disabled:
+            return
+        _disabled_tools[tool_name] = true
+    _rebuild_manifests()
+
+## Enables or disables every tool carrying `tag`. Sends tools_changed when visibility changes.
+func set_tag_enabled(tag: String, enabled: bool) -> void:
+    var was_disabled := _disabled_tags.has(tag)
+    if enabled:
+        if not was_disabled:
+            return
+        _disabled_tags.erase(tag)
+    else:
+        if was_disabled:
+            return
+        _disabled_tags[tag] = true
+    _rebuild_manifests()
+
+## Switches read-only mode on or off. Only tools with annotations.readOnlyHint == true remain visible.
+func set_read_only_mode(enabled: bool) -> void:
+    if read_only_mode == enabled:
+        return
+    read_only_mode = enabled
+    _rebuild_manifests()
+
+## True when `tool_name` is registered, live, not disabled by name or tag, and allowed by read_only_mode.
+func is_tool_enabled(tool_name: String) -> bool:
+    if not available_tools.has(tool_name):
+        return false
+    var tool = available_tools[tool_name]
+    if not is_instance_valid(tool):
+        return false
+    if _disabled_tools.has(tool_name):
+        return false
+    var tags: PackedStringArray = _tool_tags.get(tool_name, PackedStringArray())
+    for tag in tags:
+        if _disabled_tags.has(tag):
+            return false
+    if read_only_mode:
+        var annotations := _get_duck_annotations(tool)
+        if annotations.get("readOnlyHint", false) != true:
+            return false
+    return true
+
+## Returns the tool object if it is registered, valid, and currently enabled; else null.
+## Prunes freed Node tools on sight.
+func get_visible_tool(tool_name: String) -> Object:
+    if not available_tools.has(tool_name):
+        return null
+    var tool = available_tools[tool_name]
+    if not is_instance_valid(tool):
+        prune_freed()
+        return null
+    if not is_tool_enabled(tool_name):
+        return null
+    return tool
+
+## Removes any registered tools whose Node/Object has been freed.
+func prune_freed() -> bool:
+    var removed := false
+    for tool_name in available_tools.keys():
+        if not is_instance_valid(available_tools[tool_name]):
+            available_tools.erase(tool_name)
+            _tool_tags.erase(tool_name)
+            removed = true
+    if removed:
+        _rebuild_manifests()
+    return removed
 
 ## Option keys consumed by register_method() itself (not forwarded to DynamicMCPTool).
 const METHOD_OPTION_KEYS: PackedStringArray = ["name", "prefix", "description", "params", "metadata"]
@@ -445,9 +559,14 @@ func _validate_tool_name(tool_name: String) -> bool:
 
 func _rebuild_manifests() -> void:
     cached_manifests.clear()
-    for tool_name in available_tools:
+    for tool_name in available_tools.keys():
         var tool = available_tools[tool_name]
-        cached_manifests.append(_get_duck_manifest(tool))
+        if not is_instance_valid(tool):
+            available_tools.erase(tool_name)
+            _tool_tags.erase(tool_name)
+            continue
+        if is_tool_enabled(tool_name):
+            cached_manifests.append(_get_duck_manifest(tool))
     tools_changed.emit()
 
 func _get_duck_tool_name(tool: Object) -> String:

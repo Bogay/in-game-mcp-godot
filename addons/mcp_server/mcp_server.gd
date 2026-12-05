@@ -55,6 +55,12 @@ signal resources_changed()
         call_history_size = maxi(0, val)
         if protocol_handler:
             protocol_handler.call_history_size = call_history_size
+## When true, only tools with annotations.readOnlyHint == true are visible or callable.
+@export var read_only_mode: bool = false:
+    set(val):
+        read_only_mode = val
+        if tool_registry:
+            tool_registry.set_read_only_mode(val)
 
 # Helper component preloads
 const MCPToolRegistryClass = preload("res://addons/mcp_server/core/mcp_tool_registry.gd")
@@ -115,6 +121,7 @@ func _ready() -> void:
     protocol_handler.default_tool_timeout_sec = default_tool_timeout_sec
     protocol_handler.call_history_size = call_history_size
     tool_registry.validate_arguments = validate_tool_arguments
+    tool_registry.set_read_only_mode(read_only_mode)
     
     # 1. Wire internal component signals up to the Autoload's public signals
     tool_registry.tools_changed.connect(func(): tools_changed.emit())
@@ -164,6 +171,8 @@ func _load_config() -> void:
         validate_tool_arguments = ProjectSettings.get_setting("mcp_server/validate_tool_arguments")
     if ProjectSettings.has_setting("mcp_server/default_tool_timeout_sec"):
         default_tool_timeout_sec = float(ProjectSettings.get_setting("mcp_server/default_tool_timeout_sec"))
+    if ProjectSettings.has_setting("mcp_server/read_only_mode"):
+        read_only_mode = ProjectSettings.get_setting("mcp_server/read_only_mode")
 
     # 2. Load from Environment Variables (higher priority)
     if OS.has_environment("MCP_TRANSPORT"):
@@ -184,6 +193,8 @@ func _load_config() -> void:
         validate_tool_arguments = OS.get_environment("MCP_VALIDATE_ARGUMENTS").to_lower() in ["true", "1", "yes"]
     if OS.has_environment("MCP_TOOL_TIMEOUT_SEC"):
         default_tool_timeout_sec = OS.get_environment("MCP_TOOL_TIMEOUT_SEC").to_float()
+    if OS.has_environment("MCP_READ_ONLY"):
+        read_only_mode = OS.get_environment("MCP_READ_ONLY").to_lower() in ["true", "1", "yes"]
 
     # 3. Load from Command-line Arguments (highest priority)
     for arg in OS.get_cmdline_args():
@@ -210,6 +221,11 @@ func _load_config() -> void:
             validate_tool_arguments = val in ["true", "1", "yes"]
         elif arg.begins_with("--mcp-tool-timeout-sec="):
             default_tool_timeout_sec = arg.substr("--mcp-tool-timeout-sec=".length()).to_float()
+        elif arg == "--mcp-read-only":
+            read_only_mode = true
+        elif arg.begins_with("--mcp-read-only="):
+            var val = arg.substr("--mcp-read-only=".length()).to_lower()
+            read_only_mode = val in ["true", "1", "yes"]
 
 ## How often (ms) tasks are checked for expiry and for removed tools.
 const TASK_SWEEP_INTERVAL_MS := 500
@@ -296,9 +312,22 @@ func stop_server() -> void:
 
 # --- Tool Registration (Delegates to Tool Registry) ---
 
-## Registers a standard MCPTool or any duck-typed object implementing execute and get_tool_name
-func register_tool(tool: Object) -> void:
-    tool_registry.register_tool(tool)
+## Registers a standard MCPTool or any duck-typed object implementing execute and get_tool_name.
+## options: optional "tags" (Array of Strings) and "owner" (Node).
+func register_tool(tool: Object, options: Dictionary = {}) -> void:
+    tool_registry.register_tool(tool, options)
+
+## Enables or disables one tool by name.
+func set_tool_enabled(tool_name: String, enabled: bool) -> void:
+    tool_registry.set_tool_enabled(tool_name, enabled)
+
+## Enables or disables every tool carrying `tag`.
+func set_tag_enabled(tag: String, enabled: bool) -> void:
+    tool_registry.set_tag_enabled(tag, enabled)
+
+## True when `tool_name` is currently visible and callable.
+func is_tool_enabled(tool_name: String) -> bool:
+    return tool_registry.is_tool_enabled(tool_name)
 
 ## Unregisters a registered tool by reference.
 func unregister_tool(tool: Object) -> void:
@@ -554,9 +583,10 @@ func notify_prompts_list_changed() -> void:
     _broadcast({ "jsonrpc": "2.0", "method": "notifications/prompts/list_changed" })
     protocol_handler.notify_listeners("promptsListChanged", "notifications/prompts/list_changed")
 
-## Registers a custom MCPResource script object in the registry
-func register_resource(resource: Object) -> void:
-    resource_registry.register_resource(resource)
+## Registers a custom MCPResource script object in the registry.
+## options: optional "owner" (Node).
+func register_resource(resource: Object, options: Dictionary = {}) -> void:
+    resource_registry.register_resource(resource, options)
 
 ## Unregisters an MCPResource object
 func unregister_resource(resource: Object) -> void:
