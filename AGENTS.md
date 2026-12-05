@@ -145,6 +145,14 @@ The server utilizes a decoupled architecture routing requests to specialized reg
   * Register a scene's skills in `_ready` and `unregister_skill()` them in `_exit_tree`.
   * Never generate skill text from untrusted input. Prefer static skills; use `register_dynamic_skill` only for live data.
 
+### L. Quality-of-Life APIs (Validation, Middleware, Visibility, Owners)
+* **Standard:**
+  * Prefer `MCPServer.register_method()` and `MCPResult.*` helpers for new GDScript game tools when a method signature expresses the schema cleanly; keep `options.owner = self` on scene-owned tools/resources so they unregister when the scene unloads.
+  * Argument validation errors are tool errors (`isError: true`), never JSON-RPC `-32602`, so the model can retry. Global validation (`validate_tool_arguments`) defaults to `false` in 2.x.
+  * Middleware (`add_middleware`) runs inside `_execute_tool` for both protocol eras, tasks, and each MRTR round; first added is outermost, and `ctx.metadata` is shared between middleware and the tool.
+  * Hidden tools (disabled by name, tag, or `read_only_mode`) are omitted from `tools/list` and return `-32602 Unknown tool` on `tools/call`. `read_only_mode` only allows tools with `annotations.readOnlyHint == true`.
+  * Keep the activity overlay (`debug/mcp_activity_overlay.gd`) mouse-transparent (`MOUSE_FILTER_IGNORE`) and never auto-created in headless runs.
+
 ---
 
 ## 5. Directory & File Structure
@@ -156,7 +164,7 @@ res://
 ├── run_conformance_tests.sh         # Headless conformance test runner bash script
 ├── CHANGELOG.md                     # Release notes; add an entry with every user-visible change
 ├── .gitattributes                   # export-ignore: release archives hold only the addon, LICENSE, README, CHANGELOG
-├── scripts/                         # package_addon.sh (release zip), aoe_agents.js (sample client)
+├── scripts/                         # package_addon.sh (release zip), aoe_agents.js, inspect.sh (MCP Inspector)
 ├── tests/
 │   ├── spec_features_test.mjs       # SDK-client checks for newer spec features (run by the script above)
 │   ├── modern_features_test.mjs     # 2026-07-28 checks and the bridges between protocol eras
@@ -164,8 +172,11 @@ res://
 │   ├── vn_input_test.mjs            # Visual novel input requests and reader waits (port 9092)
 │   ├── skills_test.mjs              # Skills: digests, dynamic skills, directories, legacy reads
 │   ├── mcp_app_test.mjs             # MCP App demo and bearer token (port 9093)
+│   ├── qol_test.mjs                 # End-to-end QoL checks against tests/godot/qol_server.tscn (port 9096)
 │   ├── csharp/compile_check.sh      # Compiles the C# examples against GodotSharp (needs dotnet)
 │   ├── godot/duck_contract_test.gd  # Tools/resources/groups that are not MCPTool, headless (godot -s)
+│   ├── godot/qol_unit_test.gd       # QoL core helpers unit test, headless (godot -s)
+│   ├── godot/qol_server.tscn        # Dedicated QoL test scene (port 9096)
 │   ├── gdextension/build_and_test.sh # Builds examples/gdextension_rust, runs gdextension_test.mjs (needs cargo)
 │   ├── gdextension_test.mjs         # Rust tools in both protocol eras (port 9094)
 │   ├── webmcp_test.mjs              # WebMCP JS glue against a mock modelContext
@@ -187,8 +198,11 @@ res://
         │   ├── mcp_websocket_transport.gd # WebSocket server transport (deprecated)
         │   ├── mcp_webmcp_bridge.gd       # Web exports: tools for document.modelContext (WebMCP)
         │   ├── mcp_sse_transport.gd       # SSE / HTTP server transport
-        │   ├── mcp_protocol_handler.gd    # Both protocol eras: handshake, stateless requests, MRTR, tasks
+        │   ├── mcp_protocol_handler.gd    # Both protocol eras: handshake, stateless requests, MRTR, tasks, middleware, timeouts
         │   ├── mcp_request_context.gd     # One Streamable HTTP request: headers, response stream, status
+        │   ├── mcp_call_context.gd        # MCPCallContext: per-call helpers and shared middleware metadata
+        │   ├── mcp_result.gd              # MCPResult: static CallToolResult builders & return-value coercion
+        │   ├── mcp_schema_validator.gd    # JSON Schema subset validator for tool arguments
         │   ├── mcp_tool.gd                # Base class interface for static script tools
         │   ├── mcp_tool_registry.gd       # Handles static/dynamic tool registry
         │   ├── mcp_task_store.gd          # In-memory MCP task store (2025-11-25 tasks and the tasks extension)
@@ -201,6 +215,9 @@ res://
         │   ├── mcp_resource.gd            # Base class interface for static script resources
         │   ├── mcp_resource_registry.gd   # Handles static/dynamic resource registry
         │   └── mcp_command_group.gd       # Base descriptor class for custom groups
+        │
+        ├── debug/
+        │   └── mcp_activity_overlay.gd    # Optional non-interactive in-game overlay of recent tool calls
         │
         ├── tools/                   # Pre-packaged observability tools
         │   ├── tool_get_tree.gd     # Highly scoped scene structural investigator

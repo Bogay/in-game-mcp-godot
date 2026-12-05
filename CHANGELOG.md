@@ -9,6 +9,14 @@ All notable changes to the In-Game MCP Server addon. The format follows
 
 ### Added
 
+- **Quality-of-life framework APIs:**
+  - `MCPResult` (`text`, `error`, `json`, `structured`, `image`, `from_value`) and `MCPCallContext` (`MCPServer.get_context(args)` or injected `ctx` parameter).
+  - `MCPServer.register_method()` / `register_methods()` inferring JSON Schema from GDScript parameter types and defaults, with automatic argument validation and return-value conversion.
+  - JSON Schema argument validator (`core/mcp_schema_validator.gd`), enabled per tool (`options.validate`), for `register_method()`, or globally (`validate_tool_arguments` / `MCP_VALIDATE_ARGUMENTS=1`).
+  - Tool middleware (`add_middleware` / `remove_middleware`), per-tool and default timeouts (`options.timeout_sec`, `default_tool_timeout_sec` / `MCP_TOOL_TIMEOUT_SEC`), and a call-history ring buffer (`get_call_history()`, `tool_call_finished` signal).
+  - Tool visibility controls: `options.tags`, `set_tool_enabled()`, `set_tag_enabled()`, `is_tool_enabled()`, spectator `read_only_mode` (`MCP_READ_ONLY=1` / `--mcp-read-only`), `options.owner` auto-unregistration, and pruning of freed Node tools.
+  - Folder registration (`register_tools_in()`, `mcp_server/tool_directories`) and MCP App helpers (`register_app()`, `options.app`).
+  - Optional in-game activity overlay (`debug/mcp_activity_overlay.gd`, `show_activity_overlay` / `MCP_ACTIVITY_OVERLAY=1` / `--mcp-activity-overlay`) and `scripts/inspect.sh` wrapper for the MCP Inspector.
 - **GDExtension (Rust, C++) tools, resources and command groups.** The duck-typed contract
   is documented and tested; `examples/gdextension_rust/` is a godot-rust example (not in
   the addon zip) with a task that finishes on a Signal, input requests, a resource and a group.

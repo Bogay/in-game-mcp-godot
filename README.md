@@ -246,6 +246,29 @@ add_child(health_tool)
 MCPServer.register_tool(health_tool)
 ```
 
+### Quality-of-life APIs
+
+To avoid hand-writing JSON schemas, result dictionaries, and lifecycle boilerplate, the server provides higher-level helpers:
+
+- **Method registration (`register_method` / `register_methods`)**: infers the JSON Schema from a GDScript method's parameter types and defaults (`int`, `float`, `String`, `bool`, `Array`, `Dictionary`, `Vector2(i)`, `Vector3(i)`, `Color`, untyped), validates arguments automatically, awaits coroutines, and wraps the return value via `MCPResult.from_value()`. A parameter named `ctx` or typed `MCPCallContext` is injected at call time and omitted from the schema:
+  ```gdscript
+  MCPServer.register_method(self, "heal_player", {
+      "description": "Heals the player.",
+      "params": { "amount": { "minimum": 1, "description": "HP to restore." } },
+      "annotations": { "destructiveHint": false },
+      "tags": ["combat"],
+      "owner": self,
+  })
+  ```
+- **Result helpers (`MCPResult`)**: `MCPResult.text(s)`, `MCPResult.error(s)`, `MCPResult.json(v)`, `MCPResult.structured(dict, summary)`, and `MCPResult.image(img_or_tex, caption)`.
+- **Call context (`MCPCallContext`)**: injected into `register_method` or obtained via `MCPServer.get_context(args)` — wraps `log()`, `progress()`, `set_status()`, `is_active()`, `task_id`, `era`, `input_required()`, `get_input()`, `get_state()`, `supports()`, `request_input()`, and a shared `metadata` dictionary.
+- **Argument validation**: always on for `register_method()`, opt-in per tool via `options.validate = true`, or globally via `MCPServer.validate_tool_arguments` / `mcp_server/validate_tool_arguments` / `MCP_VALIDATE_ARGUMENTS=1`. Validation failures return a tool error (`isError: true`) listing every JSON path so the model can self-correct.
+- **Middleware (`add_middleware` / `remove_middleware`)**: `func(ctx: MCPCallContext, next: Callable) -> Dictionary` wraps every tool call (both protocol eras, tasks, and MRTR rounds; first added is outermost).
+- **Timeouts**: `options.timeout_sec` per tool or `default_tool_timeout_sec` / `mcp_server/default_tool_timeout_sec` / `MCP_TOOL_TIMEOUT_SEC` (for non-task calls). On timeout the caller gets a tool error and `ctx.is_active()` turns `false`.
+- **Visibility & owners**: tag tools with `options.tags`, toggle them with `set_tool_enabled(name, on)` and `set_tag_enabled(tag, on)`, or lock the server to read-only spectator mode (`read_only_mode` / `MCP_READ_ONLY=1` / `--mcp-read-only`, which exposes only tools with `annotations.readOnlyHint == true`). Pass `options.owner = node` to automatically unregister tools/resources when that node leaves the tree.
+- **Folder & MCP App helpers**: `MCPServer.register_tools_in("res://my_tools")` (or project setting `mcp_server/tool_directories`) loads every `.gd` tool/resource script in a directory; `MCPServer.register_app(uri, name, html)` registers a `text/html;profile=mcp-app` resource, and `options.app = uri` links a tool to it.
+- **Dev loop**: `MCPServer.get_call_history()` and `tool_call_finished(entry)` record recent calls; enable the non-interactive in-game overlay with `show_activity_overlay` / `MCP_ACTIVITY_OVERLAY=1` / `--mcp-activity-overlay`; run `scripts/inspect.sh [url] [--cli ...]` to launch the MCP Inspector (forwarding `MCP_AUTH_TOKEN`).
+
 ### 2. Dynamic Lambda Functions
 Register simple method bindings on-the-fly without creating custom files:
 
