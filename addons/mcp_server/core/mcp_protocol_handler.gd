@@ -765,6 +765,10 @@ static func _with_inputs(arguments: Dictionary, responses: Dictionary, state: Va
 
 ## Runs a tool and returns its raw result (markers untouched).
 func _execute_tool(tool: Object, arguments: Dictionary) -> Dictionary:
+    if tool_registry.should_validate_tool(tool):
+        var validation_error: Dictionary = tool_registry.validate_tool_arguments(tool, arguments)
+        if not validation_error.is_empty():
+            return validation_error
     var raw = await tool_registry.execute_duck_tool(tool, arguments)
     if not (raw is Dictionary):
         return MCPTaskStore._error_result("Tool did not return a valid dictionary response")

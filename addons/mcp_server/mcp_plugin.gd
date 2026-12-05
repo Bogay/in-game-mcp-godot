@@ -20,6 +20,7 @@ func _add_project_settings() -> void:
     _add_setting("mcp_server/allowed_hosts", PackedStringArray(["localhost", "127.0.0.1", "[::1]", "::1"]), TYPE_PACKED_STRING_ARRAY)
     _add_setting("mcp_server/auto_start", true, TYPE_BOOL)
     _add_setting("mcp_server/conformance_mode", false, TYPE_BOOL)
+    _add_setting("mcp_server/validate_tool_arguments", false, TYPE_BOOL)
     ProjectSettings.save()
 
 func _add_setting(name: String, default_value: Variant, type: int, hint: int = PROPERTY_HINT_NONE, hint_string: String = "") -> void:

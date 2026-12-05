@@ -1,5 +1,10 @@
 extends RefCounted
 
+const MCPSchemaValidator = preload("res://addons/mcp_server/core/mcp_schema_validator.gd")
+const MCPVariant = preload("res://addons/mcp_server/core/mcp_variant.gd")
+const MCPResult = preload("res://addons/mcp_server/core/mcp_result.gd")
+const MCPCallContextClass = preload("res://addons/mcp_server/core/mcp_call_context.gd")
+
 signal tools_changed()
 
 ## Registered tools registry: tool_name -> Object/Node (duck-typed)
@@ -7,6 +12,9 @@ var available_tools: Dictionary = {}
 
 ## Cached tool manifests list
 var cached_manifests: Array = []
+
+## When true, every tool's arguments are validated against its inputSchema before execute().
+var validate_arguments: bool = false
 
 ## Parameters mirrored into Mcp-Param-* headers: tool_name -> [{ "name": String, "path": Array }]
 var _param_headers: Dictionary = {}
@@ -157,6 +165,162 @@ func register_function(tool_name: String, desc: String, schema: Dictionary, targ
         return
     cached_manifests.append(_get_duck_manifest(dynamic_tool))
     tools_changed.emit()
+
+## Option keys consumed by register_method() itself (not forwarded to DynamicMCPTool).
+const METHOD_OPTION_KEYS: PackedStringArray = ["name", "prefix", "description", "params", "metadata"]
+
+## Registers a method on `target` as a tool, inferring its JSON Schema from the method signature.
+## A parameter named `ctx` or typed `MCPCallContext` is injected at call time and left out of the schema.
+func register_method(target: Object, method: String, options: Dictionary = {}, server: Node = null) -> void:
+    if not is_instance_valid(target):
+        push_error("[MCP Tool Registry] register_method(): target is null or freed.")
+        return
+    if not target.has_method(method):
+        push_error("[MCP Tool Registry] register_method(): target has no method '%s'." % method)
+        return
+    var info := _find_method_info(target, method)
+    if info.is_empty():
+        push_error("[MCP Tool Registry] register_method(): could not inspect signature of '%s'." % method)
+        return
+
+    var prefix := str(options.get("prefix", ""))
+    var tool_name := str(options.get("name", "")) if options.has("name") else (prefix + method)
+    var description := str(options.get("description", "Calls %s." % method))
+    var param_overrides: Dictionary = options.get("params", {}) if options.get("params") is Dictionary else {}
+    var metadata: Dictionary = options.get("metadata", {}) if options.get("metadata") is Dictionary else {}
+
+    var declared: Array = info.get("args", [])
+    var defaults: Array = info.get("default_args", [])
+    var first_default: int = declared.size() - defaults.size()
+    var properties := {}
+    var required: Array = []
+    var slots: Array = []
+
+    for i in declared.size():
+        var arg: Dictionary = declared[i]
+        var arg_name: String = str(arg.get("name", "arg%d" % i))
+        var arg_type: int = int(arg.get("type", TYPE_NIL))
+        var arg_class: String = str(arg.get("class_name", ""))
+        if arg_name == "ctx" or arg_class == "MCPCallContext":
+            slots.append({ "kind": "ctx" })
+            continue
+        var prop := _schema_for_type(arg_type)
+        var has_default := i >= first_default
+        var default_val: Variant = defaults[i - first_default] if has_default else null
+        if has_default:
+            prop["default"] = _default_for_schema(default_val, arg_type)
+        else:
+            required.append(arg_name)
+        var override = param_overrides.get(arg_name)
+        if override is Dictionary:
+            prop.merge(override, true)
+        properties[arg_name] = prop
+        slots.append({
+            "kind": "arg",
+            "name": arg_name,
+            "type": arg_type,
+            "has_default": has_default,
+            "default": default_val,
+        })
+
+    var schema := { "type": "object", "properties": properties, "required": required }
+    var fn_options := {}
+    for key in options:
+        if not METHOD_OPTION_KEYS.has(key):
+            fn_options[key] = options[key]
+    fn_options["validate"] = true
+
+    var bound := Callable(target, method)
+    var has_output_schema: bool = fn_options.get("outputSchema") is Dictionary and not fn_options["outputSchema"].is_empty()
+    var wrapper := func(args: Dictionary) -> Dictionary:
+        if not bound.is_valid():
+            return MCPResult.error("Target object for '%s' has been freed." % tool_name)
+        var call_args: Array = []
+        for slot in slots:
+            if slot["kind"] == "ctx":
+                call_args.append(MCPCallContextClass.new(server, args))
+                continue
+            var p_name: String = slot["name"]
+            if args.has(p_name):
+                var converted := MCPVariant.from_json(args[p_name], slot["type"])
+                if converted.has("error"):
+                    return MCPResult.error("Invalid argument '%s': %s" % [p_name, converted["error"]])
+                call_args.append(converted["value"])
+            elif slot["has_default"]:
+                call_args.append(slot["default"])
+            else:
+                return MCPResult.error("Missing required argument '%s'." % p_name)
+        @warning_ignore("redundant_await")
+        var ret = await bound.callv(call_args)
+        return MCPResult.from_value(ret, has_output_schema)
+
+    register_function(tool_name, description, schema, wrapper, metadata, fn_options)
+
+## Registers several methods on `target`. Each item in `methods` is either a method name
+## (String) or a Dictionary with "method" plus per-method options overriding `options`.
+func register_methods(target: Object, methods: Array, options: Dictionary = {}, server: Node = null) -> void:
+    for item in methods:
+        if item is String or item is StringName:
+            register_method(target, String(item), options, server)
+        elif item is Dictionary and item.has("method"):
+            var merged := options.duplicate()
+            for key in item:
+                if key != "method":
+                    merged[key] = item[key]
+            register_method(target, str(item["method"]), merged, server)
+        else:
+            push_error("[MCP Tool Registry] register_methods(): expected method name or Dictionary with 'method'.")
+
+static func _find_method_info(target: Object, method: String) -> Dictionary:
+    for info in target.get_method_list():
+        if info["name"] == method:
+            return info
+    return {}
+
+static func _schema_for_type(arg_type: int) -> Dictionary:
+    match arg_type:
+        TYPE_INT:
+            return { "type": "integer" }
+        TYPE_FLOAT:
+            return { "type": "number" }
+        TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH:
+            return { "type": "string" }
+        TYPE_BOOL:
+            return { "type": "boolean" }
+        TYPE_ARRAY:
+            return { "type": "array" }
+        TYPE_DICTIONARY:
+            return { "type": "object" }
+        TYPE_VECTOR2:
+            return { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+        TYPE_VECTOR2I:
+            return { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 }
+        TYPE_VECTOR3:
+            return { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+        TYPE_VECTOR3I:
+            return { "type": "array", "items": { "type": "integer" }, "minItems": 3, "maxItems": 3 }
+        TYPE_COLOR:
+            return { "type": "string" }
+        _:
+            return {}
+
+static func _default_for_schema(val: Variant, arg_type: int) -> Variant:
+    if arg_type == TYPE_COLOR and val is Color:
+        return "#" + val.to_html(val.a < 1.0)
+    return MCPVariant.to_json(val)
+
+## Whether arguments for `tool` should be checked against its inputSchema before execute().
+func should_validate_tool(tool: Object) -> bool:
+    if validate_arguments:
+        return true
+    return bool(_call_duck(tool, "should_validate", "ShouldValidate", false))
+
+## Validates `args` against `tool`'s inputSchema. Returns {} when valid, or an isError result.
+func validate_tool_arguments(tool: Object, args: Dictionary) -> Dictionary:
+    var errors := MCPSchemaValidator.validate(args, _get_duck_input_schema(tool))
+    if errors.is_empty():
+        return {}
+    return MCPSchemaValidator.error_result(_get_duck_tool_name(tool), errors)
 
 ## Tools of a command group: MCPCommandGroup, or any object with get_tools()/GetTools()
 ## returning an Array of tools and an optional prefix (property or get_prefix()/GetPrefix()).

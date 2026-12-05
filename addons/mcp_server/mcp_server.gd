@@ -35,6 +35,13 @@ signal resources_changed()
         conformance_mode = val
         if protocol_handler:
             protocol_handler.conformance_mode = val
+## Validate every tool's arguments against its inputSchema before calling execute().
+## Always on for register_method() tools and tools with options.validate = true.
+@export var validate_tool_arguments: bool = false:
+    set(val):
+        validate_tool_arguments = val
+        if tool_registry:
+            tool_registry.validate_arguments = val
 
 # Helper component preloads
 const MCPToolRegistryClass = preload("res://addons/mcp_server/core/mcp_tool_registry.gd")
@@ -91,6 +98,7 @@ func _ready() -> void:
     _load_config()
     protocol_handler.conformance_mode = conformance_mode
     protocol_handler.instructions = instructions
+    tool_registry.validate_arguments = validate_tool_arguments
     
     # 1. Wire internal component signals up to the Autoload's public signals
     tool_registry.tools_changed.connect(func(): tools_changed.emit())
@@ -132,6 +140,8 @@ func _load_config() -> void:
         conformance_mode = ProjectSettings.get_setting("mcp_server/conformance_mode")
     if ProjectSettings.has_setting("mcp_server/auth_token"):
         auth_token = ProjectSettings.get_setting("mcp_server/auth_token")
+    if ProjectSettings.has_setting("mcp_server/validate_tool_arguments"):
+        validate_tool_arguments = ProjectSettings.get_setting("mcp_server/validate_tool_arguments")
 
     # 2. Load from Environment Variables (higher priority)
     if OS.has_environment("MCP_TRANSPORT"):
@@ -148,6 +158,8 @@ func _load_config() -> void:
         conformance_mode = OS.get_environment("MCP_CONFORMANCE_MODE").to_lower() in ["true", "1", "yes"]
     if OS.has_environment("MCP_AUTH_TOKEN"):
         auth_token = OS.get_environment("MCP_AUTH_TOKEN")
+    if OS.has_environment("MCP_VALIDATE_ARGUMENTS"):
+        validate_tool_arguments = OS.get_environment("MCP_VALIDATE_ARGUMENTS").to_lower() in ["true", "1", "yes"]
 
     # 3. Load from Command-line Arguments (highest priority)
     for arg in OS.get_cmdline_args():
@@ -167,6 +179,11 @@ func _load_config() -> void:
         elif arg.begins_with("--mcp-conformance-mode="):
             var val = arg.substr("--mcp-conformance-mode=".length()).to_lower()
             conformance_mode = val in ["true", "1", "yes"]
+        elif arg == "--mcp-validate-arguments":
+            validate_tool_arguments = true
+        elif arg.begins_with("--mcp-validate-arguments="):
+            var val = arg.substr("--mcp-validate-arguments=".length()).to_lower()
+            validate_tool_arguments = val in ["true", "1", "yes"]
 
 ## How often (ms) tasks are checked for expiry and for removed tools.
 const TASK_SWEEP_INTERVAL_MS := 500
@@ -271,6 +288,15 @@ func unregister_tool_name(tool_name: String) -> void:
 ## "taskSupport" ("forbidden", "optional" or "required").
 func register_function(tool_name: String, desc: String, schema: Dictionary, target: Callable, metadata: Dictionary = {}, options: Dictionary = {}) -> void:
     tool_registry.register_function(tool_name, desc, schema, target, metadata, options)
+
+## Registers a method on `target` as a tool, inferring its input schema from its GDScript signature.
+## A parameter named `ctx` or typed `MCPCallContext` is injected at call time.
+func register_method(target: Object, method: String, options: Dictionary = {}) -> void:
+    tool_registry.register_method(target, method, options, self)
+
+## Registers several methods on `target` (array of method names or { "method": ..., ... } dicts).
+func register_methods(target: Object, methods: Array, options: Dictionary = {}) -> void:
+    tool_registry.register_methods(target, methods, options, self)
 
 ## Registers all child tools found within an MCPCommandGroup, or any object with
 ## get_tools() (Array of tools) and an optional `prefix` (e.g. a GDExtension class).

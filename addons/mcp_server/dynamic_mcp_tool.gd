@@ -2,7 +2,7 @@ extends MCPTool
 class_name DynamicMCPTool
 
 ## Keys accepted in the `options` Dictionary of register_function().
-const OPTION_KEYS: PackedStringArray = ["title", "annotations", "outputSchema", "taskSupport", "icons"]
+const OPTION_KEYS: PackedStringArray = ["title", "annotations", "outputSchema", "taskSupport", "icons", "validate"]
 
 var _tool_name: String
 var _description: String
@@ -48,6 +48,9 @@ func get_icons() -> Array:
 
 func get_task_support() -> String:
     return str(_options.get("taskSupport", "forbidden"))
+
+func should_validate() -> bool:
+    return bool(_options.get("validate", false))
 
 func get_input_schema() -> Dictionary:
     if _schema.is_empty() or not _schema.has("type"):

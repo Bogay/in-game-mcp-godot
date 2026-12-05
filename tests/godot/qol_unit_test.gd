@@ -7,6 +7,7 @@ extends SceneTree
 const Result = preload("res://addons/mcp_server/core/mcp_result.gd")
 const Validator = preload("res://addons/mcp_server/core/mcp_schema_validator.gd")
 const CallContext = preload("res://addons/mcp_server/core/mcp_call_context.gd")
+const ToolRegistry = preload("res://addons/mcp_server/core/mcp_tool_registry.gd")
 
 var failures := 0
 
@@ -62,6 +63,27 @@ class FakeServer extends Node:
         calls.append(["request_input", input_requests])
         return { "answer": "yes" }
 
+class MethodTarget extends RefCounted:
+    signal _tick
+    var last_log_tool: String = ""
+
+    func heal(amount: int, pos: Vector2, tint: Color = Color(1, 0, 0), ctx: MCPCallContext = null) -> Dictionary:
+        if ctx != null:
+            last_log_tool = ctx.tool_name
+            ctx.log("info", "healed %d" % amount)
+        return { "amount": amount, "x": pos.x, "y": pos.y, "r": tint.r }
+
+    func async_greet(who: String, ctx: MCPCallContext) -> String:
+        _tick.emit.call_deferred()
+        await _tick
+        return "hello %s (%s)" % [who, ctx.era]
+
+    func ping() -> void:
+        pass
+
+    func echo_any(v) -> Variant:
+        return v
+
 func _initialize() -> void:
     _run()
 
@@ -69,6 +91,7 @@ func _run() -> void:
     _test_result()
     _test_validator()
     await _test_call_context()
+    await _test_register_method()
 
     print("\nAll QoL unit checks passed." if failures == 0 else "\n%d check(s) failed." % failures)
     quit(1 if failures > 0 else 0)
@@ -286,7 +309,87 @@ func _test_call_context() -> void:
     ctx.metadata["caller"] = "test"
     check("metadata dictionary is writable", ctx.metadata.get("caller") == "test")
 
-    server.queue_free()
+    server.free()
+
+func _test_register_method() -> void:
+    print("register_method & validation")
+    var server := FakeServer.new()
+    var reg = ToolRegistry.new()
+    var target := MethodTarget.new()
+
+    reg.register_method(target, "heal", {
+        "prefix": "rpg_",
+        "description": "Heals at a position.",
+        "params": { "amount": { "minimum": 1, "description": "HP to restore." } },
+        "annotations": { "destructiveHint": false },
+        "outputSchema": { "type": "object", "properties": { "amount": { "type": "integer" } } },
+    }, server)
+
+    check("registers with prefix + method name", reg.available_tools.has("rpg_heal"), reg.available_tools.keys())
+    var manifest: Dictionary = reg.cached_manifests[0]
+    var schema: Dictionary = manifest["inputSchema"]
+    var props: Dictionary = schema["properties"]
+    check("infers types, defaults, params override, and hides ctx",
+        props.has("amount") and props["amount"].get("type") == "integer" and props["amount"].get("minimum") == 1
+        and props.has("pos") and props["pos"].get("type") == "array" and props["pos"].get("minItems") == 2
+        and props.has("tint") and props["tint"].get("type") == "string" and props["tint"].get("default") == "#ff0000"
+        and not props.has("ctx")
+        and schema["required"] == ["amount", "pos"], schema)
+    check("validation is always on for register_method tools", reg.should_validate_tool(reg.available_tools["rpg_heal"]))
+
+    var bad_val: Dictionary = reg.validate_tool_arguments(reg.available_tools["rpg_heal"], { "amount": 0, "pos": [1, 2] })
+    check("validation rejects values violating param constraints",
+        bad_val.get("isError") == true and bad_val["content"][0]["text"].contains("/amount"), bad_val)
+
+    var ok_res: Dictionary = await reg.execute_duck_tool(reg.available_tools["rpg_heal"], {
+        "amount": 5.0,
+        "pos": [3, 4],
+        "_meta": { "tool_name": "rpg_heal" },
+    })
+    check("converts JSON args, injects ctx, and returns structuredContent for outputSchema",
+        ok_res.get("structuredContent") == { "amount": 5, "x": 3.0, "y": 4.0, "r": 1.0 }
+        and target.last_log_tool == "rpg_heal"
+        and server.calls.size() == 1 and server.calls[0][0] == "log", [ok_res, target.last_log_tool, server.calls])
+
+    reg.register_methods(target, [
+        { "method": "async_greet", "name": "greet_me", "description": "Greets." },
+        "ping",
+        "echo_any",
+    ], { "prefix": "m_" }, server)
+    check("register_methods handles strings and per-method option dicts",
+        reg.available_tools.has("greet_me") and reg.available_tools.has("m_ping") and reg.available_tools.has("m_echo_any"),
+        reg.available_tools.keys())
+
+    var greet_res: Dictionary = await reg.execute_duck_tool(reg.available_tools["greet_me"], {
+        "who": "Ada",
+        "_meta": { CallContext.MODERN_VERSION_META: "2026-07-28" },
+    })
+    check("awaits coroutine methods and converts String to text result",
+        greet_res == Result.text("hello Ada (2026-07-28)"), greet_res)
+
+    var ping_res: Dictionary = await reg.execute_duck_tool(reg.available_tools["m_ping"], {})
+    check("void method returns Done.", ping_res == Result.text("Done."), ping_res)
+
+    var echo_res: Dictionary = await reg.execute_duck_tool(reg.available_tools["m_echo_any"], { "v": [1, 2] })
+    check("untyped parameter accepts any JSON value",
+        JSON.parse_string(echo_res["content"][0]["text"]) == [1.0, 2.0], echo_res)
+
+    reg.register_function("plain_fn", "No validation by default.", {
+        "type": "object", "properties": { "n": { "type": "integer" } }, "required": ["n"]
+    }, func(_a): return Result.text("ok"))
+    check("register_function does not validate by default", not reg.should_validate_tool(reg.available_tools["plain_fn"]))
+    reg.validate_arguments = true
+    check("global validate_arguments enables validation for all tools", reg.should_validate_tool(reg.available_tools["plain_fn"]))
+    reg.validate_arguments = false
+    reg.register_function("val_fn", "Opt-in validation.", {
+        "type": "object", "properties": { "n": { "type": "integer" } }, "required": ["n"]
+    }, func(_a): return Result.text("ok"), {}, { "validate": true })
+    check("options.validate enables validation per tool", reg.should_validate_tool(reg.available_tools["val_fn"]))
+
+    for t in reg.available_tools.values():
+        if t is Node:
+            t.free()
+    server.free()
 
 func _has_error(errs: PackedStringArray, needle: String) -> bool:
     for e in errs:
