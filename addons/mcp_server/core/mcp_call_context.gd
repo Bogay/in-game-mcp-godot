@@ -34,6 +34,10 @@ func _init(server: Node, call_args: Dictionary) -> void:
         tool_name = str(meta.get("tool_name", ""))
         if meta.has(MODERN_VERSION_META):
             era = str(meta[MODERN_VERSION_META])
+        if meta.get("_ctx_metadata") is Dictionary:
+            metadata = meta["_ctx_metadata"]
+        else:
+            meta["_ctx_metadata"] = metadata
 
 ## The task ID when this call runs as a task, else "".
 var task_id: String:

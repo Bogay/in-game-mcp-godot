@@ -112,6 +112,12 @@ class ProxyMCPTool extends MCPTool:
         
     func get_icons() -> Array:
         return _forward("get_icons", "GetIcons", [])
+
+    func should_validate() -> bool:
+        return _forward("should_validate", "ShouldValidate", false)
+
+    func get_timeout_sec() -> float:
+        return float(_forward("get_timeout_sec", "GetTimeoutSec", 0.0))
         
     func execute(args: Dictionary) -> Dictionary:
         return await ProxyMCPTool.run_execute(_base_tool, args)
@@ -321,6 +327,10 @@ func validate_tool_arguments(tool: Object, args: Dictionary) -> Dictionary:
     if errors.is_empty():
         return {}
     return MCPSchemaValidator.error_result(_get_duck_tool_name(tool), errors)
+
+## Per-tool timeout in seconds (0.0 = use server default / no timeout).
+func get_tool_timeout_sec(tool: Object) -> float:
+    return maxf(0.0, float(_call_duck(tool, "get_timeout_sec", "GetTimeoutSec", 0.0)))
 
 ## Tools of a command group: MCPCommandGroup, or any object with get_tools()/GetTools()
 ## returning an Array of tools and an optional prefix (property or get_prefix()/GetPrefix()).

@@ -6,6 +6,7 @@ extends Node
 
 signal tools_changed()
 signal tool_called(tool_name: String, arguments: Dictionary, response: Dictionary)
+signal tool_call_finished(entry: Dictionary)
 signal resources_changed()
 
 ## "SSE" (Streamable HTTP, the MCP transport) or "WebSocket".
@@ -42,6 +43,18 @@ signal resources_changed()
         validate_tool_arguments = val
         if tool_registry:
             tool_registry.validate_arguments = val
+## Default timeout (seconds) for non-task tool calls (0 = no timeout).
+@export var default_tool_timeout_sec: float = 0.0:
+    set(val):
+        default_tool_timeout_sec = maxf(0.0, val)
+        if protocol_handler:
+            protocol_handler.default_tool_timeout_sec = default_tool_timeout_sec
+## Number of recent tool calls kept in get_call_history().
+@export var call_history_size: int = 50:
+    set(val):
+        call_history_size = maxi(0, val)
+        if protocol_handler:
+            protocol_handler.call_history_size = call_history_size
 
 # Helper component preloads
 const MCPToolRegistryClass = preload("res://addons/mcp_server/core/mcp_tool_registry.gd")
@@ -96,8 +109,11 @@ func _ready() -> void:
         log_capture = load("res://addons/mcp_server/core/mcp_log_capture.gd").new()
         OS.call("add_logger", log_capture)
     _load_config()
+    protocol_handler.server = self
     protocol_handler.conformance_mode = conformance_mode
     protocol_handler.instructions = instructions
+    protocol_handler.default_tool_timeout_sec = default_tool_timeout_sec
+    protocol_handler.call_history_size = call_history_size
     tool_registry.validate_arguments = validate_tool_arguments
     
     # 1. Wire internal component signals up to the Autoload's public signals
@@ -107,6 +123,10 @@ func _ready() -> void:
     protocol_handler.tool_called.connect(
         func(tool_name: String, arguments: Dictionary, response: Dictionary):
             tool_called.emit(tool_name, arguments, response)
+    )
+    protocol_handler.tool_call_finished.connect(
+        func(entry: Dictionary):
+            tool_call_finished.emit(entry)
     )
     protocol_handler.request_sent.connect(
         func(session_id: String, payload: Dictionary):
@@ -142,6 +162,8 @@ func _load_config() -> void:
         auth_token = ProjectSettings.get_setting("mcp_server/auth_token")
     if ProjectSettings.has_setting("mcp_server/validate_tool_arguments"):
         validate_tool_arguments = ProjectSettings.get_setting("mcp_server/validate_tool_arguments")
+    if ProjectSettings.has_setting("mcp_server/default_tool_timeout_sec"):
+        default_tool_timeout_sec = float(ProjectSettings.get_setting("mcp_server/default_tool_timeout_sec"))
 
     # 2. Load from Environment Variables (higher priority)
     if OS.has_environment("MCP_TRANSPORT"):
@@ -160,6 +182,8 @@ func _load_config() -> void:
         auth_token = OS.get_environment("MCP_AUTH_TOKEN")
     if OS.has_environment("MCP_VALIDATE_ARGUMENTS"):
         validate_tool_arguments = OS.get_environment("MCP_VALIDATE_ARGUMENTS").to_lower() in ["true", "1", "yes"]
+    if OS.has_environment("MCP_TOOL_TIMEOUT_SEC"):
+        default_tool_timeout_sec = OS.get_environment("MCP_TOOL_TIMEOUT_SEC").to_float()
 
     # 3. Load from Command-line Arguments (highest priority)
     for arg in OS.get_cmdline_args():
@@ -184,6 +208,8 @@ func _load_config() -> void:
         elif arg.begins_with("--mcp-validate-arguments="):
             var val = arg.substr("--mcp-validate-arguments=".length()).to_lower()
             validate_tool_arguments = val in ["true", "1", "yes"]
+        elif arg.begins_with("--mcp-tool-timeout-sec="):
+            default_tool_timeout_sec = arg.substr("--mcp-tool-timeout-sec=".length()).to_float()
 
 ## How often (ms) tasks are checked for expiry and for removed tools.
 const TASK_SWEEP_INTERVAL_MS := 500
@@ -404,6 +430,25 @@ func is_request_active(args: Dictionary) -> bool:
 ## A context object for this tool call (logging, progress, input, task status).
 func get_context(args: Dictionary) -> MCPCallContext:
     return MCPCallContextClass.new(self, args)
+
+# --- Middleware & Call History ---
+
+## Adds a middleware `func(ctx: MCPCallContext, next: Callable) -> Dictionary` around tool calls.
+## The first added is the outermost. Call `await next.call()` to continue the chain.
+func add_middleware(middleware: Callable) -> void:
+    protocol_handler.add_middleware(middleware)
+
+## Removes a previously added middleware.
+func remove_middleware(middleware: Callable) -> void:
+    protocol_handler.remove_middleware(middleware)
+
+## Recent tool calls (oldest first, capped by call_history_size).
+func get_call_history() -> Array:
+    return protocol_handler.get_call_history()
+
+## Clears the recorded call history.
+func clear_call_history() -> void:
+    protocol_handler.clear_call_history()
 
 # --- Allowlisted node access ---
 

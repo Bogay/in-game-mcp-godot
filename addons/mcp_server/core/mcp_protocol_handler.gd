@@ -9,6 +9,7 @@ extends RefCounted
 ## everything else follows the legacy rules of its session.
 
 signal tool_called(tool_name: String, arguments: Dictionary, response: Dictionary)
+signal tool_call_finished(entry: Dictionary)
 signal request_sent(session_id: String, payload: Dictionary)
 
 ## Legacy protocol revisions (initialize handshake), newest first.
@@ -62,6 +63,7 @@ const INPUT_CAPABILITIES := {
 const MCPTaskStore = preload("res://addons/mcp_server/core/mcp_task_store.gd")
 const MCPEventHub = preload("res://addons/mcp_server/core/mcp_event_hub.gd")
 const MCPSkillRegistry = preload("res://addons/mcp_server/core/mcp_skill_registry.gd")
+const MCPCallContextClass = preload("res://addons/mcp_server/core/mcp_call_context.gd")
 const ErrorCode = preload("res://addons/mcp_server/core/mcp_error_codes.gd")
 
 # Handshake states: 0 = Uninitialized, 1 = Initializing, 2 = Initialized
@@ -75,7 +77,15 @@ var session_client_capabilities: Dictionary = {}
 
 var tool_registry: RefCounted
 var resource_registry: RefCounted
+var server: Node = null
 var conformance_mode: bool = false
+
+## Default per-call timeout in seconds for non-task tool calls (0 = off).
+var default_tool_timeout_sec: float = 0.0
+## Maximum entries kept in the call history ring buffer (0 = off).
+var call_history_size: int = 50
+var _call_history: Array[Dictionary] = []
+var _middlewares: Array[Callable] = []
 
 ## Optional text sent in initialize/server/discover to tell the model how to use this server.
 var instructions: String = ""
@@ -111,6 +121,7 @@ class RequestEntry extends RefCounted:
     var session_id: String
     var progress_token: Variant
     var log_level: String = ""
+    var timed_out: bool = false
 
 var _requests: Dictionary = {}       # int -> RequestEntry
 var _next_request_key := 1
@@ -130,6 +141,27 @@ class ToolRun extends RefCounted:
     signal finished()
     var done := false
     var result: Variant
+
+## Races a coroutine runner against a SceneTreeTimer.
+class TimeoutRace extends RefCounted:
+    signal settled()
+    var done := false
+    var timed_out := false
+    var result: Dictionary = {}
+
+    func finish(res: Dictionary) -> void:
+        if done:
+            return
+        done = true
+        result = res
+        settled.emit()
+
+    func on_timeout() -> void:
+        if done:
+            return
+        done = true
+        timed_out = true
+        settled.emit()
 
 # Simple Promise helper class for coroutine awaiting
 class Promise extends RefCounted:
@@ -268,8 +300,12 @@ func _end_request(key: int) -> void:
 ## the request in 2026-07-28) or the request finished. Legacy requests stay active
 ## until they finish.
 func is_request_active(meta: Dictionary) -> bool:
+    if meta.get("_timed_out", false):
+        return false
     var entry: RequestEntry = _requests.get(meta.get("request_key", 0))
     if entry == null:
+        return false
+    if entry.timed_out:
         return false
     if entry.modern and entry.context != null:
         return entry.context.is_open()
@@ -763,16 +799,159 @@ static func _with_inputs(arguments: Dictionary, responses: Dictionary, state: Va
     next["_meta"] = meta
     return next
 
-## Runs a tool and returns its raw result (markers untouched).
+# --- Middleware & call history ---
+
+func add_middleware(middleware: Callable) -> void:
+    if not middleware.is_valid():
+        push_error("[MCP Protocol] add_middleware(): callable is not valid.")
+        return
+    if not _middlewares.has(middleware):
+        _middlewares.append(middleware)
+
+func remove_middleware(middleware: Callable) -> void:
+    _middlewares.erase(middleware)
+
+func get_call_history() -> Array:
+    return _call_history.duplicate()
+
+func clear_call_history() -> void:
+    _call_history.clear()
+
+func _record_call(tool_name: String, arguments: Dictionary, raw: Dictionary, status: String, started_at: float, duration_ms: int) -> void:
+    var clean_args := arguments.duplicate()
+    var meta = clean_args.get("_meta", {})
+    clean_args.erase("_meta")
+    var era := "legacy"
+    if meta is Dictionary and meta.has(MCPCallContextClass.MODERN_VERSION_META):
+        era = str(meta[MCPCallContextClass.MODERN_VERSION_META])
+    var entry := {
+        "tool": tool_name,
+        "era": era,
+        "started_at": started_at,
+        "duration_ms": duration_ms,
+        "status": status,
+        "arguments": _truncate_str(JSON.stringify(clean_args), 200),
+        "result": _summarize_result(raw, status),
+    }
+    if call_history_size > 0:
+        _call_history.append(entry)
+        while _call_history.size() > call_history_size:
+            _call_history.pop_front()
+    tool_call_finished.emit(entry)
+
+static func _truncate_str(text: String, max_len: int) -> String:
+    if text.length() <= max_len:
+        return text
+    return text.substr(0, max_len - 3) + "..."
+
+static func _summarize_result(raw: Dictionary, status: String) -> String:
+    if status == "protocol_error":
+        var err = raw.get(PROTOCOL_ERROR_KEY, {})
+        return _truncate_str(str(err.get("message", "protocol error")) if err is Dictionary else "protocol error", 200)
+    if status == "input_required":
+        var reqs = raw.get("inputRequests", {})
+        return "input_required(%s)" % ", ".join(PackedStringArray(reqs.keys())) if reqs is Dictionary else "input_required"
+    var content = raw.get("content")
+    if content is Array and not content.is_empty():
+        var first = content[0]
+        if first is Dictionary and first.get("type") == "text":
+            return _truncate_str(str(first.get("text", "")), 200)
+        if first is Dictionary:
+            return "[%s]" % str(first.get("type", "content"))
+    if raw.has("structuredContent"):
+        return _truncate_str(JSON.stringify(raw["structuredContent"]), 200)
+    return status
+
+## Runs a tool through middleware, validation, timeout and call history.
+## Returns its raw result (markers untouched).
 func _execute_tool(tool: Object, arguments: Dictionary) -> Dictionary:
-    if tool_registry.should_validate_tool(tool):
-        var validation_error: Dictionary = tool_registry.validate_tool_arguments(tool, arguments)
-        if not validation_error.is_empty():
-            return validation_error
-    var raw = await tool_registry.execute_duck_tool(tool, arguments)
-    if not (raw is Dictionary):
-        return MCPTaskStore._error_result("Tool did not return a valid dictionary response")
+    var start_ms := Time.get_ticks_msec()
+    var started_at := Time.get_unix_time_from_system()
+    var meta = arguments.get("_meta", {})
+    var tool_name := str(meta.get("tool_name", "")) if meta is Dictionary else ""
+    if tool_name == "":
+        tool_name = tool_registry._get_duck_tool_name(tool)
+
+    var core_runner := func() -> Dictionary:
+        if tool_registry.should_validate_tool(tool):
+            var validation_error: Dictionary = tool_registry.validate_tool_arguments(tool, arguments)
+            if not validation_error.is_empty():
+                return validation_error
+        var res = await tool_registry.execute_duck_tool(tool, arguments)
+        if not (res is Dictionary):
+            return MCPTaskStore._error_result("Tool did not return a valid dictionary response")
+        return res
+
+    var chain_runner := core_runner
+    if not _middlewares.is_empty():
+        var ctx := MCPCallContextClass.new(server, arguments)
+        var mws := _middlewares.duplicate()
+        chain_runner = func() -> Dictionary:
+            return await _run_middleware_step(mws, 0, ctx, core_runner)
+
+    var is_task: bool = meta is Dictionary and meta.has(RELATED_TASK_META_KEY)
+    var timeout_sec: float = tool_registry.get_tool_timeout_sec(tool)
+    if timeout_sec <= 0.0:
+        timeout_sec = default_tool_timeout_sec
+
+    var raw: Dictionary
+    var timed_out := false
+    if not is_task and timeout_sec > 0.0:
+        var race := TimeoutRace.new()
+        _run_into_race(race, chain_runner)
+        if not race.done:
+            var loop = Engine.get_main_loop()
+            if loop is SceneTree:
+                var timer: SceneTreeTimer = loop.create_timer(timeout_sec)
+                timer.timeout.connect(race.on_timeout, CONNECT_ONE_SHOT)
+                await race.settled
+            else:
+                await race.settled
+        if race.timed_out:
+            timed_out = true
+            if meta is Dictionary:
+                meta["_timed_out"] = true
+                var req_entry: RequestEntry = _requests.get(meta.get("request_key", 0))
+                if req_entry != null:
+                    req_entry.timed_out = true
+            raw = MCPTaskStore._error_result("Tool '%s' timed out after %s s" % [tool_name, str(timeout_sec)])
+        else:
+            raw = race.result
+    else:
+        raw = await chain_runner.call()
+
+    var status := "ok"
+    if timed_out:
+        status = "timeout"
+    elif is_protocol_error(raw):
+        status = "protocol_error"
+    elif is_input_required(raw):
+        status = "input_required"
+    elif raw.get("isError", false) == true:
+        status = "error"
+
+    _record_call(tool_name, arguments, raw, status, started_at, Time.get_ticks_msec() - start_ms)
     return raw
+
+func _run_into_race(race: TimeoutRace, runner: Callable) -> void:
+    var res = await runner.call()
+    race.finish(res if res is Dictionary else MCPTaskStore._error_result("Tool did not return a valid dictionary response"))
+
+func _run_middleware_step(mws: Array, index: int, ctx: MCPCallContext, core_runner: Callable) -> Dictionary:
+    if index >= mws.size():
+        return await core_runner.call()
+    var mw: Callable = mws[index]
+    if not mw.is_valid():
+        return await _run_middleware_step(mws, index + 1, ctx, core_runner)
+    var next := func() -> Dictionary:
+        return await _run_middleware_step(mws, index + 1, ctx, core_runner)
+    @warning_ignore("redundant_await")
+    var res = await mw.call(ctx, next)
+    if res is Dictionary:
+        return res
+    var msg := "Middleware returned %s instead of a Dictionary." % type_string(typeof(res))
+    push_error("[MCP] " + msg)
+    return MCPTaskStore._error_result(msg)
 
 ## Starts a tool without waiting. If the tool never awaits, the run is done on return.
 func _start_run(tool: Object, arguments: Dictionary) -> ToolRun:

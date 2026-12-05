@@ -8,6 +8,8 @@ const Result = preload("res://addons/mcp_server/core/mcp_result.gd")
 const Validator = preload("res://addons/mcp_server/core/mcp_schema_validator.gd")
 const CallContext = preload("res://addons/mcp_server/core/mcp_call_context.gd")
 const ToolRegistry = preload("res://addons/mcp_server/core/mcp_tool_registry.gd")
+const ResourceRegistry = preload("res://addons/mcp_server/core/mcp_resource_registry.gd")
+const ProtocolHandler = preload("res://addons/mcp_server/core/mcp_protocol_handler.gd")
 
 var failures := 0
 
@@ -92,6 +94,7 @@ func _run() -> void:
     _test_validator()
     await _test_call_context()
     await _test_register_method()
+    await _test_middleware_timeout_history()
 
     print("\nAll QoL unit checks passed." if failures == 0 else "\n%d check(s) failed." % failures)
     quit(1 if failures > 0 else 0)
@@ -309,7 +312,7 @@ func _test_call_context() -> void:
     ctx.metadata["caller"] = "test"
     check("metadata dictionary is writable", ctx.metadata.get("caller") == "test")
 
-    server.free()
+    server.queue_free()
 
 func _test_register_method() -> void:
     print("register_method & validation")
@@ -385,6 +388,90 @@ func _test_register_method() -> void:
         "type": "object", "properties": { "n": { "type": "integer" } }, "required": ["n"]
     }, func(_a): return Result.text("ok"), {}, { "validate": true })
     check("options.validate enables validation per tool", reg.should_validate_tool(reg.available_tools["val_fn"]))
+
+    for t in reg.available_tools.values():
+        if t is Node:
+            t.free()
+    server.free()
+
+func _test_middleware_timeout_history() -> void:
+    print("Middleware, timeouts & call history")
+    var reg = ToolRegistry.new()
+    var res_reg = ResourceRegistry.new()
+    var proto = ProtocolHandler.new(reg, res_reg)
+    var server := FakeServer.new()
+    proto.server = server
+    proto.call_history_size = 3
+
+    var seen_events: Array = []
+    proto.tool_call_finished.connect(func(entry): seen_events.append(entry))
+
+    var order: Array = []
+    var seen_meta_in_tool: Array = []
+    reg.register_function("echo", "Echoes.", { "type": "object", "properties": {} }, func(a):
+        order.append("tool")
+        var c := CallContext.new(server, a)
+        seen_meta_in_tool.append(c.metadata.get("tag", ""))
+        return Result.text("base")
+    )
+
+    var mw1 := func(ctx: MCPCallContext, next: Callable) -> Dictionary:
+        order.append("mw1_before")
+        ctx.metadata["tag"] = "from_mw1"
+        var r: Dictionary = await next.call()
+        order.append("mw1_after")
+        return r
+    var mw2 := func(ctx: MCPCallContext, next: Callable) -> Dictionary:
+        order.append("mw2_before:" + str(ctx.metadata.get("tag", "")))
+        var r: Dictionary = await next.call()
+        order.append("mw2_after")
+        r["content"][0]["text"] += "!"
+        return r
+
+    proto.add_middleware(mw1)
+    proto.add_middleware(mw2)
+    var r1: Dictionary = await proto._execute_tool(reg.available_tools["echo"], { "_meta": { "tool_name": "echo" } })
+    check("middleware runs outermost-first, shares metadata with tool, and can modify result",
+        order == ["mw1_before", "mw2_before:from_mw1", "tool", "mw2_after", "mw1_after"]
+        and seen_meta_in_tool == ["from_mw1"]
+        and r1["content"][0]["text"] == "base!", [order, seen_meta_in_tool, r1])
+
+    # Short-circuit middleware
+    var blocker := func(_ctx: MCPCallContext, _next: Callable) -> Dictionary:
+        return Result.error("blocked")
+    proto.add_middleware(blocker)
+    order.clear()
+    var r2: Dictionary = await proto._execute_tool(reg.available_tools["echo"], { "_meta": { "tool_name": "echo" } })
+    check("middleware can short-circuit before the tool runs",
+        r2.get("isError") == true and r2["content"][0]["text"] == "blocked!" and not order.has("tool"), [r2, order])
+    proto.remove_middleware(blocker)
+    proto.remove_middleware(mw1)
+    proto.remove_middleware(mw2)
+
+    # Timeout
+    var saw_inactive := [false]
+    reg.register_function("slow", "Sleeps.", { "type": "object", "properties": {} }, func(a):
+        var t := create_timer(0.35)
+        await t.timeout
+        saw_inactive[0] = not proto.is_request_active(a.get("_meta", {}))
+        return Result.text("late")
+    , {}, { "timeout_sec": 0.05 })
+    var r_to: Dictionary = await proto._execute_tool(reg.available_tools["slow"], { "_meta": { "tool_name": "slow" } })
+    check("per-tool timeout returns a tool error",
+        r_to.get("isError") == true and r_to["content"][0]["text"].contains("timed out"), r_to)
+    # Wait for the background coroutine to observe inactive state
+    await create_timer(0.35).timeout
+    check("is_request_active turns false after timeout", saw_inactive[0], saw_inactive)
+
+    # Ring buffer size = 3; we made 3 calls (echo, blocked echo, slow timeout); add one more to test eviction
+    await proto._execute_tool(reg.available_tools["echo"], { "_meta": { "tool_name": "echo", CallContext.MODERN_VERSION_META: "2026-07-28" } })
+    var hist: Array = proto.get_call_history()
+    check("call history keeps last N calls with statuses and emits signal",
+        hist.size() == 3
+        and seen_events.size() == 4
+        and hist[0]["status"] == "error"
+        and hist[1]["status"] == "timeout"
+        and hist[2]["status"] == "ok" and hist[2]["era"] == "2026-07-28", hist)
 
     for t in reg.available_tools.values():
         if t is Node:

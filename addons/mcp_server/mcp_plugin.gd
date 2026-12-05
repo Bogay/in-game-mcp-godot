@@ -21,6 +21,7 @@ func _add_project_settings() -> void:
     _add_setting("mcp_server/auto_start", true, TYPE_BOOL)
     _add_setting("mcp_server/conformance_mode", false, TYPE_BOOL)
     _add_setting("mcp_server/validate_tool_arguments", false, TYPE_BOOL)
+    _add_setting("mcp_server/default_tool_timeout_sec", 0.0, TYPE_FLOAT)
     ProjectSettings.save()
 
 func _add_setting(name: String, default_value: Variant, type: int, hint: int = PROPERTY_HINT_NONE, hint_string: String = "") -> void:
