@@ -24,6 +24,7 @@ func _add_project_settings() -> void:
     _add_setting("mcp_server/default_tool_timeout_sec", 0.0, TYPE_FLOAT)
     _add_setting("mcp_server/read_only_mode", false, TYPE_BOOL)
     _add_setting("mcp_server/tool_directories", PackedStringArray(), TYPE_PACKED_STRING_ARRAY)
+    _add_setting("mcp_server/show_activity_overlay", false, TYPE_BOOL)
     ProjectSettings.save()
 
 func _add_setting(name: String, default_value: Variant, type: int, hint: int = PROPERTY_HINT_NONE, hint_string: String = "") -> void:

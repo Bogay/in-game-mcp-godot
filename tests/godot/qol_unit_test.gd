@@ -582,6 +582,17 @@ func _test_apps_and_dir_registration() -> void:
         and srv.resource_registry.available_resources.has("fixture://dir_res"),
         [loaded, srv.available_tools.keys(), srv.resource_registry.available_resources.keys()])
 
+    # Activity overlay is skipped in headless mode, but can be instantiated and attached directly
+    srv.show_activity_overlay = true
+    check("activity overlay is not auto-created in headless mode", srv._activity_overlay == null)
+    var overlay_script = load("res://addons/mcp_server/debug/mcp_activity_overlay.gd")
+    var overlay: CanvasLayer = overlay_script.new()
+    srv.add_child(overlay)
+    overlay.attach(srv)
+    srv.tool_call_finished.emit({ "tool": "ping", "status": "ok", "duration_ms": 2, "result": "Done." })
+    check("activity overlay renders rows on tool_call_finished", overlay._rows.get_child_count() == 1)
+    overlay.free()
+
     root.remove_child(srv)
     srv.free()
 

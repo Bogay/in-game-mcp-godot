@@ -63,6 +63,12 @@ signal resources_changed()
             tool_registry.set_read_only_mode(val)
 ## Folders scanned at startup with register_tools_in().
 @export var tool_directories: PackedStringArray = PackedStringArray()
+## Show a non-interactive in-game overlay of recent MCP tool calls (skipped in headless runs).
+@export var show_activity_overlay: bool = false:
+    set(val):
+        show_activity_overlay = val
+        if is_inside_tree():
+            _sync_activity_overlay()
 
 # Helper component preloads
 const MCPToolRegistryClass = preload("res://addons/mcp_server/core/mcp_tool_registry.gd")
@@ -93,6 +99,7 @@ var skill_registry:
 ## Recent engine errors, warnings and prints (Godot 4.5+), read by the get_game_logs tool.
 ## null when the engine has no Logger class.
 var log_capture: RefCounted
+var _activity_overlay: CanvasLayer
 
 ## Backwards compatibility accessors for external tools and scenes
 var available_tools: Dictionary:
@@ -149,11 +156,12 @@ func _ready() -> void:
     # Skill files are resources, so a skill change is a resource list change.
     skill_registry.changed.connect(func(): resources_changed.emit())
     
-    # 2. Load any configured tool directories
+    # 2. Load any configured tool directories and optional debug overlay
     for dir_path in tool_directories:
         var trimmed := dir_path.strip_edges()
         if trimmed != "":
             register_tools_in(trimmed)
+    _sync_activity_overlay()
 
     # 3. Automatically start the server if configured
     if auto_start:
@@ -183,6 +191,8 @@ func _load_config() -> void:
         read_only_mode = ProjectSettings.get_setting("mcp_server/read_only_mode")
     if ProjectSettings.has_setting("mcp_server/tool_directories"):
         tool_directories = ProjectSettings.get_setting("mcp_server/tool_directories")
+    if ProjectSettings.has_setting("mcp_server/show_activity_overlay"):
+        show_activity_overlay = ProjectSettings.get_setting("mcp_server/show_activity_overlay")
 
     # 2. Load from Environment Variables (higher priority)
     if OS.has_environment("MCP_TRANSPORT"):
@@ -207,6 +217,8 @@ func _load_config() -> void:
         read_only_mode = OS.get_environment("MCP_READ_ONLY").to_lower() in ["true", "1", "yes"]
     if OS.has_environment("MCP_TOOL_DIRECTORIES"):
         tool_directories = OS.get_environment("MCP_TOOL_DIRECTORIES").split(",", false)
+    if OS.has_environment("MCP_ACTIVITY_OVERLAY"):
+        show_activity_overlay = OS.get_environment("MCP_ACTIVITY_OVERLAY").to_lower() in ["true", "1", "yes"]
 
     # 3. Load from Command-line Arguments (highest priority)
     for arg in OS.get_cmdline_args():
@@ -238,6 +250,11 @@ func _load_config() -> void:
         elif arg.begins_with("--mcp-read-only="):
             var val = arg.substr("--mcp-read-only=".length()).to_lower()
             read_only_mode = val in ["true", "1", "yes"]
+        elif arg == "--mcp-activity-overlay":
+            show_activity_overlay = true
+        elif arg.begins_with("--mcp-activity-overlay="):
+            var val = arg.substr("--mcp-activity-overlay=".length()).to_lower()
+            show_activity_overlay = val in ["true", "1", "yes"]
 
 ## How often (ms) tasks are checked for expiry and for removed tools.
 const TASK_SWEEP_INTERVAL_MS := 500
@@ -246,6 +263,21 @@ var _next_task_sweep_ms := 0
 func _exit_tree() -> void:
     if log_capture and OS.has_method("remove_logger"):
         OS.call("remove_logger", log_capture)
+
+func _sync_activity_overlay() -> void:
+    if not show_activity_overlay or DisplayServer.get_name() == "headless":
+        if is_instance_valid(_activity_overlay):
+            _activity_overlay.queue_free()
+            _activity_overlay = null
+        return
+    if is_instance_valid(_activity_overlay):
+        return
+    var overlay_script = load("res://addons/mcp_server/debug/mcp_activity_overlay.gd")
+    if overlay_script == null:
+        return
+    _activity_overlay = overlay_script.new()
+    add_child(_activity_overlay)
+    _activity_overlay.attach(self)
 
 func _process(_delta: float) -> void:
     if active_transport:
