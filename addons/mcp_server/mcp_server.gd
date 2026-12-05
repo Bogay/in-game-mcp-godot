@@ -61,6 +61,8 @@ signal resources_changed()
         read_only_mode = val
         if tool_registry:
             tool_registry.set_read_only_mode(val)
+## Folders scanned at startup with register_tools_in().
+@export var tool_directories: PackedStringArray = PackedStringArray()
 
 # Helper component preloads
 const MCPToolRegistryClass = preload("res://addons/mcp_server/core/mcp_tool_registry.gd")
@@ -147,7 +149,13 @@ func _ready() -> void:
     # Skill files are resources, so a skill change is a resource list change.
     skill_registry.changed.connect(func(): resources_changed.emit())
     
-    # 2. Automatically start the server if configured
+    # 2. Load any configured tool directories
+    for dir_path in tool_directories:
+        var trimmed := dir_path.strip_edges()
+        if trimmed != "":
+            register_tools_in(trimmed)
+
+    # 3. Automatically start the server if configured
     if auto_start:
         start_server()
 
@@ -173,6 +181,8 @@ func _load_config() -> void:
         default_tool_timeout_sec = float(ProjectSettings.get_setting("mcp_server/default_tool_timeout_sec"))
     if ProjectSettings.has_setting("mcp_server/read_only_mode"):
         read_only_mode = ProjectSettings.get_setting("mcp_server/read_only_mode")
+    if ProjectSettings.has_setting("mcp_server/tool_directories"):
+        tool_directories = ProjectSettings.get_setting("mcp_server/tool_directories")
 
     # 2. Load from Environment Variables (higher priority)
     if OS.has_environment("MCP_TRANSPORT"):
@@ -195,6 +205,8 @@ func _load_config() -> void:
         default_tool_timeout_sec = OS.get_environment("MCP_TOOL_TIMEOUT_SEC").to_float()
     if OS.has_environment("MCP_READ_ONLY"):
         read_only_mode = OS.get_environment("MCP_READ_ONLY").to_lower() in ["true", "1", "yes"]
+    if OS.has_environment("MCP_TOOL_DIRECTORIES"):
+        tool_directories = OS.get_environment("MCP_TOOL_DIRECTORIES").split(",", false)
 
     # 3. Load from Command-line Arguments (highest priority)
     for arg in OS.get_cmdline_args():
@@ -361,6 +373,65 @@ func register_command_group(group: Object) -> void:
 ## Unregisters all child tools of an MCPCommandGroup
 func unregister_command_group(group: Object) -> void:
     tool_registry.unregister_command_group(group)
+
+## Loads every `.gd` script in `dir_path` whose instances look like a tool (get_tool_name + execute)
+## or a resource (get_uri + read), instantiates it (adding Nodes as children of MCPServer),
+## and registers it. Scripts whose `_init` requires arguments are skipped with a warning.
+func register_tools_in(dir_path: String, recursive: bool = true) -> int:
+    var dir := DirAccess.open(dir_path)
+    if dir == null:
+        push_warning("[MCP Server] register_tools_in(): cannot open directory '%s'." % dir_path)
+        return 0
+    var count := 0
+    dir.list_dir_begin()
+    var entry := dir.get_next()
+    while entry != "":
+        if not entry.begins_with("."):
+            var full_path := dir_path.path_join(entry)
+            if dir.current_is_dir():
+                if recursive:
+                    count += register_tools_in(full_path, true)
+            else:
+                var script_path := full_path
+                if script_path.ends_with(".gd.remap"):
+                    script_path = script_path.trim_suffix(".remap")
+                if script_path.ends_with(".gd"):
+                    count += _try_register_script(script_path)
+        entry = dir.get_next()
+    dir.list_dir_end()
+    return count
+
+func _try_register_script(script_path: String) -> int:
+    var script = load(script_path)
+    if not (script is Script) or not script.can_instantiate():
+        return 0
+    for m in script.get_script_method_list():
+        if m.get("name") == "_init":
+            var req: int = m.get("args", []).size() - m.get("default_args", []).size()
+            if req > 0:
+                push_warning("[MCP Server] register_tools_in(): skipping '%s' (_init requires %d argument(s))." % [script_path, req])
+                return 0
+            break
+    var inst = script.new()
+    if inst == null:
+        return 0
+    var is_tool: bool = (inst.has_method("get_tool_name") or inst.has_method("GetToolName")) \
+        and (inst.has_method("execute") or inst.has_method("Execute"))
+    if is_tool:
+        if inst is Node:
+            add_child(inst)
+        register_tool(inst)
+        return 1
+    var is_resource: bool = (inst.has_method("get_uri") or inst.has_method("GetUri")) \
+        and (inst.has_method("read") or inst.has_method("Read"))
+    if is_resource:
+        if inst is Node:
+            add_child(inst)
+        register_resource(inst)
+        return 1
+    if inst is Node:
+        inst.free()
+    return 0
 
 # --- Tasks (spec 2025-11-25, experimental) ---
 
@@ -597,9 +668,23 @@ func unregister_resource_uri(uri: String) -> void:
     resource_registry.unregister_uri(uri)
 
 ## Registers a resource dynamically using an inline read callback lambda.
-## options: optional "title" (String) and "icons" (Array, see make_icon()).
+## options: optional "title" (String), "icons" (Array, see make_icon()) and "owner" (Node).
 func register_dynamic_resource(uri: String, name: String, mime_type: String, desc: String, read_callback: Callable, options: Dictionary = {}) -> void:
     resource_registry.register_dynamic_resource(uri, name, mime_type, desc, read_callback, options)
+
+## Registers an MCP App HTML resource (MIME type `text/html;profile=mcp-app`) and returns
+## the tool `_meta` dictionary (`{ "ui": { "resourceUri": uri } }`).
+## `html` may be a String or a Callable returning one. You can also pass `"app": uri` in
+## `register_function` / `register_method` options.
+func register_app(uri: String, app_name: String, html: Variant, description: String = "", options: Dictionary = {}) -> Dictionary:
+    var reader: Callable
+    if html is Callable:
+        reader = html
+    else:
+        var html_text := str(html)
+        reader = func(): return html_text
+    register_dynamic_resource(uri, app_name, "text/html;profile=mcp-app", description, reader, options)
+    return { "ui": { "resourceUri": uri } }
 
 ## Builds an icon entry (PNG data URI) from an Image, scaled to size x size.
 ## Use it for the "icons" option of tools and resources.

@@ -96,6 +96,7 @@ func _run() -> void:
     await _test_register_method()
     await _test_middleware_timeout_history()
     await _test_visibility_and_owners()
+    await _test_apps_and_dir_registration()
 
     print("\nAll QoL unit checks passed." if failures == 0 else "\n%d check(s) failed." % failures)
     quit(1 if failures > 0 else 0)
@@ -547,6 +548,42 @@ func _test_visibility_and_owners() -> void:
     for t in reg.available_tools.values():
         if t is Node and is_instance_valid(t):
             t.free()
+
+func _test_apps_and_dir_registration() -> void:
+    print("register_app, options.app & register_tools_in")
+    var mcp_server_script = load("res://addons/mcp_server/mcp_server.gd")
+    var srv: Node = mcp_server_script.new()
+    srv.auto_start = false
+    root.add_child(srv)
+
+    var meta: Dictionary = srv.register_app("ui://qol/panel", "QoL Panel", "<h1>Hi</h1>", "Demo app")
+    check("register_app returns ui.resourceUri metadata",
+        meta == { "ui": { "resourceUri": "ui://qol/panel" } }, meta)
+    var res_obj = srv.resource_registry.available_resources.get("ui://qol/panel")
+    check("register_app registers resource with mcp-app MIME type",
+        res_obj != null and res_obj.get_mime_type() == "text/html;profile=mcp-app"
+        and (await srv.resource_registry.read_duck_resource(res_obj)) == { "text": "<h1>Hi</h1>" })
+
+    srv.register_function("app_tool", "Uses app.", { "type": "object", "properties": {} },
+        func(_a): return Result.text("ok"), {}, { "app": "ui://qol/panel" })
+    var manifest := {}
+    for m in srv.cached_manifests:
+        if m["name"] == "app_tool":
+            manifest = m
+            break
+    check("options.app attaches _meta.ui.resourceUri to tool manifest",
+        manifest.get("_meta", {}).get("ui", {}).get("resourceUri") == "ui://qol/panel", manifest)
+
+    var loaded: int = srv.register_tools_in("res://tests/godot/qol_tools_fixture")
+    check("register_tools_in loads tool and resource and skips script requiring _init args",
+        loaded == 2
+        and srv.available_tools.has("fixture_dir_tool")
+        and not srv.available_tools.has("should_be_skipped")
+        and srv.resource_registry.available_resources.has("fixture://dir_res"),
+        [loaded, srv.available_tools.keys(), srv.resource_registry.available_resources.keys()])
+
+    root.remove_child(srv)
+    srv.free()
 
 func _has_error(errs: PackedStringArray, needle: String) -> bool:
     for e in errs:

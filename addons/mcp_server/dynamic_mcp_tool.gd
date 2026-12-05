@@ -2,7 +2,7 @@ extends MCPTool
 class_name DynamicMCPTool
 
 ## Keys accepted in the `options` Dictionary of register_function().
-const OPTION_KEYS: PackedStringArray = ["title", "annotations", "outputSchema", "taskSupport", "icons", "validate", "timeout_sec", "tags", "owner"]
+const OPTION_KEYS: PackedStringArray = ["title", "annotations", "outputSchema", "taskSupport", "icons", "validate", "timeout_sec", "tags", "owner", "app"]
 
 var _tool_name: String
 var _description: String
@@ -16,8 +16,13 @@ func _init(p_tool_name: String, p_description: String, p_schema: Dictionary, p_t
     _description = p_description
     _schema = p_schema
     _target = p_target
-    _metadata = p_metadata
+    _metadata = p_metadata.duplicate(true)
     _options = p_options
+    var app_uri = p_options.get("app", "")
+    if app_uri is String and app_uri != "":
+        var ui: Dictionary = _metadata.get("ui", {}) if _metadata.get("ui") is Dictionary else {}
+        ui["resourceUri"] = app_uri
+        _metadata["ui"] = ui
     for key in p_options:
         if not OPTION_KEYS.has(key):
             push_warning("[MCP] Tool '%s': unknown option '%s' (expected one of %s)." % [p_tool_name, key, OPTION_KEYS])
