@@ -127,6 +127,11 @@ run_godot_script res://tests/godot/duck_contract_test.gd > godot_duck_test_run.l
 DUCK_EXIT_CODE=$?
 grep -E "✓|✗|checks? passed|check\(s\) failed" godot_duck_test_run.log
 
+# Quality-of-life core helpers (no server)
+echo "Running QoL unit checks..."
+run_godot_script res://tests/godot/qol_unit_test.gd
+QOL_UNIT_EXIT_CODE=$?
+
 # C# examples compile against GodotSharp (skipped when dotnet is not installed)
 echo "Running the C# compile check..."
 ./tests/csharp/compile_check.sh
@@ -137,7 +142,7 @@ echo "Running GDExtension (Rust) checks..."
 tests/gdextension/build_and_test.sh
 GDEXT_EXIT_CODE=$?
 
-for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE $APP_EXIT_CODE $WEBMCP_EXIT_CODE $DUCK_EXIT_CODE $CSHARP_EXIT_CODE $GDEXT_EXIT_CODE; do
+for code in $MODERN_EXIT_CODE $FEATURE_EXIT_CODE $MODERN_FEATURE_EXIT_CODE $GAME_TOOLS_EXIT_CODE $SKILLS_EXIT_CODE $AOE_EXIT_CODE $VN_EXIT_CODE $APP_EXIT_CODE $WEBMCP_EXIT_CODE $DUCK_EXIT_CODE $QOL_UNIT_EXIT_CODE $CSHARP_EXIT_CODE $GDEXT_EXIT_CODE; do
     if [ $TEST_EXIT_CODE -eq 0 ]; then
         TEST_EXIT_CODE=$code
     fi

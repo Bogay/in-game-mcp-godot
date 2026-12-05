@@ -42,6 +42,7 @@ const MCPResourceRegistryClass = preload("res://addons/mcp_server/core/mcp_resou
 const MCPProtocolHandlerClass = preload("res://addons/mcp_server/core/mcp_protocol_handler.gd")
 const MCPWebSocketTransportClass = preload("res://addons/mcp_server/core/mcp_websocket_transport.gd")
 const MCPSSETransportClass = preload("res://addons/mcp_server/core/mcp_sse_transport.gd")
+const MCPCallContextClass = preload("res://addons/mcp_server/core/mcp_call_context.gd")
 const MCPWebMCPBridgeClass = preload("res://addons/mcp_server/core/mcp_webmcp_bridge.gd")
 const MCPExposureClass = preload("res://addons/mcp_server/core/mcp_exposure.gd")
 ## JSON-RPC error codes, also reachable as MCPServer.ErrorCode.REQUEST_TIMEOUT etc.
@@ -373,6 +374,10 @@ func is_request_active(args: Dictionary) -> bool:
         return is_task_active(task_id)
     var meta = args.get("_meta", {})
     return protocol_handler.is_request_active(meta if meta is Dictionary else {})
+
+## A context object for this tool call (logging, progress, input, task status).
+func get_context(args: Dictionary) -> MCPCallContext:
+    return MCPCallContextClass.new(self, args)
 
 # --- Allowlisted node access ---
 

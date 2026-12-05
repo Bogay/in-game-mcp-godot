@@ -745,6 +745,7 @@ func _tool_arguments(params: Dictionary, session_id: String, request_key: int, c
         meta = raw_meta.duplicate()
     meta["session_id"] = session_id
     meta["request_key"] = request_key
+    meta["tool_name"] = str(params.get("name", ""))
     meta["client_capabilities"] = client_caps
     var arguments = {}
     var raw_args = params.get("arguments")
