@@ -16,22 +16,15 @@ func _ready() -> void:
     elif bootstrap_server:
         print("[MCP App Demo] Listening on localhost only. Set MCP_AUTH_TOKEN to accept other machines.")
     
-    # 1. Register the MCP UI resource
-    MCPServer.register_dynamic_resource(
+    # 1. Register the MCP UI resource (registers text/html;profile=mcp-app)
+    MCPServer.register_app(
         "ui://demo/panel",
         "Godot Control Center",
-        "text/html;profile=mcp-app",
-        "Interactive control panel for game telemetry and manipulation.",
-        _get_ui_html
+        _get_ui_html,
+        "Interactive control panel for game telemetry and manipulation."
     )
     
-    # 2. Register tools with UI linking metadata
-    var ui_meta = {
-        "ui": {
-            "resourceUri": "ui://demo/panel"
-        }
-    }
-    
+    # 2. Register tools linked to the panel via options.app
     if register_demo_tools:
         MCPServer.register_function(
             "app_demo_spawn",
@@ -43,9 +36,10 @@ func _ready() -> void:
                 }
             },
             _on_spawn,
-            ui_meta,
+            {},
             {
                 "title": "Spawn Creature",
+                "app": "ui://demo/panel",
                 "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
             }
         )
@@ -55,9 +49,10 @@ func _ready() -> void:
             "Restores health to the player character.",
             {},
             _on_heal,
-            ui_meta,
+            {},
             {
                 "title": "Full Heal",
+                "app": "ui://demo/panel",
                 "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
             }
         )
@@ -72,9 +67,10 @@ func _ready() -> void:
                 }
             },
             _on_slowmo,
-            ui_meta,
+            {},
             {
                 "title": "Set Time Scale",
+                "app": "ui://demo/panel",
                 "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
             }
         )

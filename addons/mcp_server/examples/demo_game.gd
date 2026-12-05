@@ -292,236 +292,151 @@ func _spawn_enemy_internal(enemy_name: String, pos: Vector2) -> void:
 
 # --- MCP Tool Registrations ---
 func _register_demo_mcp_tools() -> void:
-    # 1. Get Player Status
-    MCPServer.register_function(
-        "get_player_status",
-        "Gets the current status of the RPG Player character (Health, Mana, Inventory, Position, and visible items/enemies).",
-        {},
-        func(_args: Dictionary) -> Dictionary:
-            var items_list = []
-            for item in item_container.get_children():
-                items_list.append({
-                    "name": item.get_meta("item_name", "Gold Coin"),
-                    "position": [item.position.x, item.position.y]
-                })
-            var enemies_list = []
-            for enemy in enemy_container.get_children():
-                enemies_list.append({
-                    "name": enemy.name,
-                    "position": [enemy.position.x, enemy.position.y]
-                })
-            return {
-                "isError": false,
-                "content": [{
-                    "type": "text",
-                    "text": JSON.stringify({
-                        "health": player_health,
-                        "max_health": player_max_health,
-                        "mana": player_mana,
-                        "position": [player_node.position.x, player_node.position.y],
-                        "inventory": player_inventory,
-                        "map_items": items_list,
-                        "map_enemies": enemies_list
-                    }, "  ")
-                }]
-            },
-        {},
-        {
-            "title": "Get Player Status",
-            "annotations": { "readOnlyHint": true, "openWorldHint": false }
-        }
-    )
-    
-    # 2. Heal Player
-    MCPServer.register_function(
-        "heal_player",
-        "Heals the player by a specified amount (restoring HP).",
-        {
-            "type": "object",
-            "properties": {
-                "amount": { "type": "integer", "description": "HP points to heal (caps at max health)" }
-            },
-            "required": ["amount"]
-        },
-        func(args: Dictionary) -> Dictionary:
-            var amt = int(args.get("amount", 0))
-            player_health = min(player_max_health, player_health + amt)
-            _log_message("MCP: Restored %d Health to player." % amt)
-            return {
-                "isError": false,
-                "content": [{"type": "text", "text": "Healed player by %d HP. Health is now %d." % [amt, player_health]}]
-            },
-        {},
-        {
-            "title": "Heal Player",
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
-        }
-    )
-    
-    # 3. Teleport Player
-    MCPServer.register_function(
-        "teleport_player",
-        "Instantly teleports the player character to specified X/Y coordinates in the play area (range 0 to 800).",
-        {
-            "type": "object",
-            "properties": {
-                "x": { "type": "number", "description": "X position (0 to 800)" },
-                "y": { "type": "number", "description": "Y position (0 to 648)" }
-            },
-            "required": ["x", "y"]
-        },
-        func(args: Dictionary) -> Dictionary:
-            var tx = clampf(float(args.get("x", 400.0)), 16.0, play_area_width - 16.0)
-            var ty = clampf(float(args.get("y", 300.0)), 16.0, screen_height - 16.0)
-            
-            # Defer position changes to next idle frame to comply with thread safety (Execution Rule)
-            player_node.call_deferred("set_position", Vector2(tx, ty))
-            _log_message("MCP: Teleported player to (%d, %d)." % [tx, ty])
-            return {
-                "isError": false,
-                "content": [{"type": "text", "text": "Teleported player to (%d, %d)." % [tx, ty]}]
-            },
-        {},
-        {
-            "title": "Teleport Player",
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
-        }
-    )
-    
-    # 4. Give Inventory Item
-    MCPServer.register_function(
-        "give_item",
-        "Adds an item to the player's inventory list (e.g. 'Health Potion', 'Mana Elixir', 'Gold Coin', 'Dragon Shield').",
-        {
-            "type": "object",
-            "properties": {
-                "item_name": { "type": "string", "description": "Name of the item to add" }
-            },
-            "required": ["item_name"]
-        },
-        func(args: Dictionary) -> Dictionary:
-            var item_name = args.get("item_name", "")
-            if item_name == "":
-                return { "isError": true, "content": [{"type": "text", "text": "Item name is required."}] }
-            player_inventory.append(item_name)
-            _log_message("MCP: Gave player item '%s'." % item_name)
-            return {
-                "isError": false,
-                "content": [{"type": "text", "text": "Gave player '%s'." % item_name}]
-            },
-        {},
-        {
-            "title": "Give Item",
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
-        }
-    )
-    
-    # 5. Spawn Enemy
-    MCPServer.register_function(
-        "spawn_enemy",
-        "Spawns a new enemy character at a specified location.",
-        {
-            "type": "object",
-            "properties": {
-                "name": { "type": "string", "description": "Name for the enemy" },
-                "x": { "type": "number", "description": "X coordinate to spawn (0 to 800)" },
-                "y": { "type": "number", "description": "Y coordinate to spawn (0 to 648)" }
-            },
-            "required": ["name", "x", "y"]
-        },
-        func(args: Dictionary) -> Dictionary:
-            var name = args.get("name", "Slime")
-            var tx = clampf(float(args.get("x", 400.0)), 20.0, play_area_width - 20.0)
-            var ty = clampf(float(args.get("y", 300.0)), 20.0, screen_height - 20.0)
-            
-            # Defer structural spawning changes to respect the Execution Rule
-            call_deferred("_spawn_enemy_internal", name, Vector2(tx, ty))
-            _log_message("MCP: Spawned enemy '%s' at (%d, %d)." % [name, tx, ty])
-            return {
-                "isError": false,
-                "content": [{"type": "text", "text": "Spawned enemy '%s' at (%d, %d)." % [name, tx, ty]}]
-            },
-        {},
-        {
-            "title": "Spawn Enemy",
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
-        }
-    )
+    MCPServer.register_method(self, "get_player_status", {
+        "description": "Gets the current status of the RPG Player character (Health, Mana, Inventory, Position, and visible items/enemies).",
+        "title": "Get Player Status",
+        "annotations": { "readOnlyHint": true, "openWorldHint": false },
+        "owner": self,
+    })
 
-func _register_mcp_app_bridge_tools() -> void:
-    var ui_meta = {
-        "ui": {
-            "resourceUri": "ui://demo/panel"
-        }
+    MCPServer.register_method(self, "heal_player", {
+        "description": "Heals the player by a specified amount (restoring HP).",
+        "params": {
+            "amount": { "description": "HP points to heal (caps at max health)" },
+        },
+        "title": "Heal Player",
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+        "owner": self,
+    })
+
+    MCPServer.register_method(self, "teleport_player", {
+        "description": "Instantly teleports the player character to specified X/Y coordinates in the play area (range 0 to 800).",
+        "params": {
+            "x": { "description": "X position (0 to 800)" },
+            "y": { "description": "Y position (0 to 648)" },
+        },
+        "title": "Teleport Player",
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+        "owner": self,
+    })
+
+    MCPServer.register_method(self, "give_item", {
+        "description": "Adds an item to the player's inventory list (e.g. 'Health Potion', 'Mana Elixir', 'Gold Coin', 'Dragon Shield').",
+        "params": {
+            "item_name": { "description": "Name of the item to add" },
+        },
+        "title": "Give Item",
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+        "owner": self,
+    })
+
+    MCPServer.register_method(self, "spawn_enemy", {
+        "description": "Spawns a new enemy character at a specified location.",
+        "params": {
+            "name": { "description": "Name for the enemy" },
+            "x": { "description": "X coordinate to spawn (0 to 800)" },
+            "y": { "description": "Y coordinate to spawn (0 to 648)" },
+        },
+        "title": "Spawn Enemy",
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+        "owner": self,
+    })
+
+func get_player_status() -> Dictionary:
+    var items_list = []
+    for item in item_container.get_children():
+        items_list.append({
+            "name": item.get_meta("item_name", "Gold Coin"),
+            "position": [item.position.x, item.position.y]
+        })
+    var enemies_list = []
+    for enemy in enemy_container.get_children():
+        enemies_list.append({
+            "name": enemy.name,
+            "position": [enemy.position.x, enemy.position.y]
+        })
+    return {
+        "health": player_health,
+        "max_health": player_max_health,
+        "mana": player_mana,
+        "position": [player_node.position.x, player_node.position.y],
+        "inventory": player_inventory,
+        "map_items": items_list,
+        "map_enemies": enemies_list
     }
 
-    MCPServer.register_function(
-        "app_demo_spawn",
-        "Spawns an enemy in the active RPG demo scene.",
-        {
-            "type": "object",
-            "properties": {
-                "enemy_type": { "type": "string", "enum": ["goblin", "orc", "dragon"], "default": "goblin" }
-            }
+func heal_player(amount: int) -> String:
+    player_health = min(player_max_health, player_health + amount)
+    _log_message("MCP: Restored %d Health to player." % amount)
+    return "Healed player by %d HP. Health is now %d." % [amount, player_health]
+
+func teleport_player(x: float, y: float) -> String:
+    var tx = clampf(x, 16.0, play_area_width - 16.0)
+    var ty = clampf(y, 16.0, screen_height - 16.0)
+    # Defer position changes to next idle frame to comply with thread safety (Execution Rule)
+    player_node.call_deferred("set_position", Vector2(tx, ty))
+    _log_message("MCP: Teleported player to (%d, %d)." % [tx, ty])
+    return "Teleported player to (%d, %d)." % [tx, ty]
+
+func give_item(item_name: String) -> Variant:
+    if item_name == "":
+        return MCPResult.error("Item name is required.")
+    player_inventory.append(item_name)
+    _log_message("MCP: Gave player item '%s'." % item_name)
+    return "Gave player '%s'." % item_name
+
+func spawn_enemy(name: String, x: float, y: float) -> String:
+    var tx = clampf(x, 20.0, play_area_width - 20.0)
+    var ty = clampf(y, 20.0, screen_height - 20.0)
+    # Defer structural spawning changes to respect the Execution Rule
+    call_deferred("_spawn_enemy_internal", name, Vector2(tx, ty))
+    _log_message("MCP: Spawned enemy '%s' at (%d, %d)." % [name, tx, ty])
+    return "Spawned enemy '%s' at (%d, %d)." % [name, tx, ty]
+
+func _register_mcp_app_bridge_tools() -> void:
+    MCPServer.register_method(self, "app_demo_spawn", {
+        "description": "Spawns an enemy in the active RPG demo scene.",
+        "params": {
+            "enemy_type": { "enum": ["goblin", "orc", "dragon"] },
         },
-        func(args: Dictionary) -> Dictionary:
-            var enemy_type = str(args.get("enemy_type", "goblin"))
-            var spawn_name = "%s_%d" % [enemy_type.capitalize(), Time.get_ticks_msec() % 10000]
-            var tx = randf_range(20.0, play_area_width - 20.0)
-            var ty = randf_range(20.0, screen_height - 20.0)
+        "title": "Spawn Enemy (App)",
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+        "app": "ui://demo/panel",
+        "owner": self,
+    })
 
-            call_deferred("_spawn_enemy_internal", spawn_name, Vector2(tx, ty))
-            _log_message("MCP App: Spawned '%s' at (%d, %d)." % [spawn_name, tx, ty])
-            return {
-                "isError": false,
-                "content": [{"type": "text", "text": "Spawned enemy '%s'." % spawn_name}]
-            },
-        ui_meta,
-        {
-            "title": "Spawn Enemy (App)",
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
-        }
-    )
+    MCPServer.register_method(self, "app_demo_heal", {
+        "description": "Restores player health in the active RPG demo scene.",
+        "title": "Full Heal (App)",
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+        "app": "ui://demo/panel",
+        "owner": self,
+    })
 
-    MCPServer.register_function(
-        "app_demo_heal",
-        "Restores player health in the active RPG demo scene.",
-        {},
-        func(_args: Dictionary) -> Dictionary:
-            var before = player_health
-            player_health = player_max_health
-            _log_message("MCP App: Player healed to full health (%d -> %d)." % [before, player_health])
-            return {
-                "isError": false,
-                "content": [{"type": "text", "text": "Player health restored to %d." % player_health}]
-            },
-        ui_meta,
-        {
-            "title": "Full Heal (App)",
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
-        }
-    )
+    MCPServer.register_method(self, "app_demo_slowmo", {
+        "description": "Adjusts game time scale in the active RPG demo scene.",
+        "title": "Set Time Scale (App)",
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+        "app": "ui://demo/panel",
+        "owner": self,
+    })
 
-    MCPServer.register_function(
-        "app_demo_slowmo",
-        "Adjusts game time scale in the active RPG demo scene.",
-        {
-            "type": "object",
-            "properties": {
-                "scale": { "type": "number", "default": 0.5 }
-            }
-        },
-        func(args: Dictionary) -> Dictionary:
-            var scale = clampf(float(args.get("scale", 0.5)), 0.05, 3.0)
-            Engine.time_scale = scale
-            _log_message("MCP App: Set time scale to %.2f." % scale)
-            return {
-                "isError": false,
-                "content": [{"type": "text", "text": "Game time scale set to %.2f." % scale}]
-            },
-        ui_meta,
-        {
-            "title": "Set Time Scale (App)",
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
-        }
-    )
+func app_demo_spawn(enemy_type: String = "goblin") -> String:
+    var spawn_name = "%s_%d" % [enemy_type.capitalize(), Time.get_ticks_msec() % 10000]
+    var tx = randf_range(20.0, play_area_width - 20.0)
+    var ty = randf_range(20.0, screen_height - 20.0)
+    call_deferred("_spawn_enemy_internal", spawn_name, Vector2(tx, ty))
+    _log_message("MCP App: Spawned '%s' at (%d, %d)." % [spawn_name, tx, ty])
+    return "Spawned enemy '%s'." % spawn_name
+
+func app_demo_heal() -> String:
+    var before = player_health
+    player_health = player_max_health
+    _log_message("MCP App: Player healed to full health (%d -> %d)." % [before, player_health])
+    return "Player health restored to %d." % player_health
+
+func app_demo_slowmo(scale: float = 0.5) -> String:
+    var clamped = clampf(scale, 0.05, 3.0)
+    Engine.time_scale = clamped
+    _log_message("MCP App: Set time scale to %.2f." % clamped)
+    return "Game time scale set to %.2f." % clamped

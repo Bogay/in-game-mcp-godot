@@ -120,7 +120,38 @@ func _ready() -> void:
             return JSON.stringify(status)
     )
     
+    # 5. Quality-of-life APIs: register_method (inferred schema + validation),
+    #    MCPResult helpers, middleware, tags/visibility, owners, timeouts, apps & folders.
+    MCPServer.register_app("ui://sample/hud", "Sample HUD", "<html><body>HUD</body></html>")
+    MCPServer.register_method(self, "buff_player", {
+        "description": "Applies a temporary buff to the player.",
+        "params": { "amount": { "minimum": 1, "maximum": 50 } },
+        "annotations": { "destructiveHint": false },
+        "tags": ["combat"],
+        "timeout_sec": 5.0,
+        "owner": self,
+        "app": "ui://sample/hud",
+    })
+    # Toggle visibility by tag or tool name, or lock to read-only spectator mode:
+    # MCPServer.set_tag_enabled("combat", false)
+    # MCPServer.set_tool_enabled("buff_player", false)
+    # MCPServer.read_only_mode = true
+    #
+    # Wrap every tool call with middleware (first added is outermost):
+    # MCPServer.add_middleware(func(ctx: MCPCallContext, next: Callable) -> Dictionary:
+    #     ctx.log("info", "Calling " + ctx.tool_name)
+    #     return await next.call()
+    # )
+    #
+    # Load all MCPTool / MCPResource scripts from a folder:
+    # MCPServer.register_tools_in("res://my_tools")
+
     print("[MCP Example] Sample registrations completed successfully.")
+
+func buff_player(amount: int, stat: String = "attack", ctx: MCPCallContext = null) -> Dictionary:
+    if ctx != null:
+        ctx.log("info", "Buffing %s by %d" % [stat, amount])
+    return MCPResult.text("Buffed %s by +%d." % [stat, amount])
 
 func _on_spawn_item(args: Dictionary) -> Dictionary:
     var item_id = args.get("item_id", "potion")
