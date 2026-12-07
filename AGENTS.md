@@ -229,6 +229,7 @@ res://
         │   └── tool_get_logs.gd     # Captured engine errors and warnings
         │
         ├── skills/godot-playtest/   # Agent Skill shipped with the addon (play-testing routine)
+        ├── docs/                    # Usage guides linked from README; update them with every API change
         │
         └── examples/                # Demo configurations & scenes
             ├── VISUAL_GUIDELINES.md       # How demos build visuals, motion and effects

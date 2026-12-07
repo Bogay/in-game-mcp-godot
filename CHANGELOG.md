@@ -25,6 +25,8 @@ All notable changes to the In-Game MCP Server addon. The format follows
 
 ### Changed
 
+- The usage guide moved from the README to `addons/mcp_server/docs/` (configuration, tools,
+  resources, C# and GDExtension, game-wide tools, skills, protocol, testing). It ships with the addon.
 - `register_command_group()` accepts any object with `get_tools()` and an optional `prefix`.
 - Tool and resource hooks that return the wrong type fall back to their defaults with one
   error in the log instead of a script error; a non-Dictionary tool result becomes a tool error.
