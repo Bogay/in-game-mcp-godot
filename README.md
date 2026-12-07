@@ -8,20 +8,11 @@ This project is inspired by [InGameMCP](https://github.com/yayapipi/InGameMCP), 
 
 ## ✨ Features
 
-- **Current MCP Spec, both eras:** Speaks the stateless **`2026-07-28`** protocol (`server/discover`, per-request `_meta`, `subscriptions/listen`, input requests through `InputRequiredResult`, the **tasks extension**, caching hints, `Mcp-*` header checks) and the session-based `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` protocols on the same endpoint. Supports tool titles, behaviour annotations, structured output (`outputSchema` / `structuredContent`) and **tasks** for tool calls that finish on game events. Also server instructions, resource templates with completions, resource subscriptions, log levels and icons.
-- **Game-wide tools:** screenshots, simulated input, pause/speed/frame stepping and engine log capture, ready to register. Allowlisted node properties and methods (`expose_property` / `expose_method`) let a model tweak the game without reaching anything else.
-- **Agent Skills:** serve `SKILL.md` folders as `skill://` resources with the **skills extension** (`skills/list`, `skills/get`, `resources/directory/read`, SHA-256 digests). Ships a "play-test a Godot game" skill; the demos ship strategy and writing skills.
-- **Game events:** the **events extension** (`events/list`, `events/poll`, `events/stream`) delivers game events with filters and resumable cursors; older clients read the same events with the `poll_game_events` tool.
-- **Less boilerplate:** `register_method()` builds the JSON Schema from a GDScript method signature and checks arguments, `MCPResult` builds results, and `MCPCallContext` wraps logs, progress and input requests. Also middleware, timeouts, tags, a read-only spectator mode, owner-based unregistration, folder registration and an optional in-game activity overlay.
-- **GDExtension (Rust, C++) tools:** the registries call tools, resources and command groups by method name only, so a godot-rust or godot-cpp class works like a GDScript or C# one. A Rust example crate is included.
-- **Streamable HTTP Transport:** The `HTTP` transport serves MCP's Streamable HTTP on `/mcp`. The `/sse` path and the old HTTP+SSE transport still work but are deprecated (removed in 3.0). A raw **WebSocket** transport still exists but is deprecated: it is not an MCP transport and will be removed in a future major version.
-- **Dynamic Tool Registry (`notifications/tools/list_changed`):** Fully supports runtime changes to capabilities. Instantly alerts external clients of tool additions or removals to trigger real-time rediscovery.
-- **MCP Resources System:** Expose live game variables, configuration sheets, or telemetry via [mcp_resource.gd](addons/mcp_server/core/mcp_resource.gd). Automatically triggers `notifications/resources/list_changed` notifications.
-- **Interactive MCP Apps (Visual Telemetry):** Expose interactive HTML/CSS/JS panels (with profile `text/html;profile=mcp-app`). Allows bidirectional tool invocations using parent-window `postMessage` communication.
-- **Engine Threading Safety:** Guards the frame execution loop. Ensures all state mutations and scene changes occur safely on the main thread via deferred execution (`.call_deferred()`) or idle frame yielding.
-- **Cross-Language Bridging:** Accept C# delegate mappings passed through `Callable.From<T>` and duck-typed node layouts checking for PascalCase (`GetToolName`/`Execute`/`GetUri`) and snake_case (`get_tool_name`/`execute`/`get_uri`) lifecycle hooks.
-- **Context Window Protection:** Built-in tools enforce pagination, depth-clipping, and filtering to prevent blowing past the LLM's prompt context limit.
-- **Conformance Test Suite Support:** Runs headlessly via `./run_conformance_tests.sh` to validate compliance with the official `@modelcontextprotocol/conformance` test suite.
+- **Current MCP spec:** the stateless `2026-07-28` protocol and the session-based `2025-11-25` to `2024-11-05` protocols on one endpoint, checked by the official conformance suite. See [Protocol support](addons/mcp_server/docs/protocol.md).
+- **Tools and resources from GDScript, C#, Rust or C++:** `register_method()` builds the schema from a method signature. Also tasks for calls that end on game events, input requests, structured output and live tool-list changes.
+- **Game-wide tools:** screenshots, simulated input, time control, engine logs and allowlisted node access.
+- **Events, skills and MCP Apps:** push game events to the client, teach the model with `SKILL.md` folders, and show HTML panels in the client.
+- **Safe for the game:** mutations run on the main thread, topology tools page their output, and a read-only mode or a bearer token limits what a client can do.
 
 ---
 
