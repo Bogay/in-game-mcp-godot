@@ -9,10 +9,11 @@ signal tool_called(tool_name: String, arguments: Dictionary, response: Dictionar
 signal tool_call_finished(entry: Dictionary)
 signal resources_changed()
 
-## "SSE" (Streamable HTTP, the MCP transport) or "WebSocket".
+## "HTTP" (Streamable HTTP, the MCP transport) or "WebSocket".
+## "SSE" is the old name for "HTTP" and still works.
 ## Deprecated: "WebSocket" is not an MCP transport (the spec defines stdio and Streamable
 ## HTTP only). It keeps working but gets no new features and will be removed in a major version.
-@export_enum("SSE", "WebSocket") var transport: String = "SSE"
+@export_enum("HTTP", "WebSocket") var transport: String = "HTTP"
 @export var port: int = 9090
 @export var bind_address: String = "127.0.0.1"
 @export var allowed_hosts: PackedStringArray = ["localhost", "127.0.0.1", "[::1]", "::1"]
@@ -303,9 +304,9 @@ func start_server() -> bool:
         return true
         
     if transport == "WebSocket":
-        push_warning("[MCP Server] The WebSocket transport is deprecated and not part of the MCP spec. Use SSE (Streamable HTTP).")
+        push_warning("[MCP Server] The WebSocket transport is deprecated and not part of the MCP spec. Use HTTP (Streamable HTTP).")
     if transport == "WebSocket" and auth_token != "":
-        push_error("[MCP Server] The WebSocket transport cannot check auth_token. Use the SSE (HTTP) transport, or clear the token.")
+        push_error("[MCP Server] The WebSocket transport cannot check auth_token. Use the HTTP transport, or clear the token.")
         return false
     if auth_token == "" and not is_loopback_address(bind_address):
         push_warning("[MCP Server] Listening on %s without auth_token: anyone who can reach this port can control the game. Set MCP_AUTH_TOKEN." % bind_address)

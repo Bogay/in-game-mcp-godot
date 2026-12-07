@@ -12,16 +12,45 @@ var http_sessions: Dictionary = {}
 ## Streamable HTTP POSTs still being answered (polled for disconnects and keep-alives).
 var open_requests: Array = []
 var _crypto := Crypto.new()
+## Deprecation warnings are logged once per server run.
+var _warned_sse_path := false
+var _warned_legacy_sse := false
+
+## Streamable HTTP endpoint. "/sse" is a deprecated alias and the only path that
+## still serves the deprecated HTTP+SSE transport (GET without a session, then
+## POST /message). Both deprecated routes go away in 3.0.
+const MCP_PATH := "/mcp"
+const DEPRECATED_SSE_PATH := "/sse"
+const LEGACY_MESSAGE_PATH := "/message"
 
 func start(port: int, bind_address: String) -> bool:
     if tcp_server.is_listening():
         return true
     var err = tcp_server.listen(port, bind_address)
     if err != OK:
-        push_error("[MCP SSE Transport] Failed to listen on %s:%d (error code %d)" % [bind_address, port, err])
+        push_error("[MCP HTTP Transport] Failed to listen on %s:%d (error code %d)" % [bind_address, port, err])
         return false
-    print("[MCP SSE Transport] Listening on http://%s:%d/sse" % [bind_address, port])
+    print("[MCP HTTP Transport] Listening on http://%s:%d%s" % [bind_address, port, MCP_PATH])
     return true
+
+## The request path without its query string and trailing slash.
+static func _route(path: String) -> String:
+    var query_idx = path.find("?")
+    if query_idx != -1:
+        path = path.substr(0, query_idx)
+    if path.length() > 1 and path.ends_with("/"):
+        path = path.substr(0, path.length() - 1)
+    return path
+
+func _warn_sse_path() -> void:
+    if not _warned_sse_path:
+        _warned_sse_path = true
+        push_warning("[MCP HTTP Transport] The /sse endpoint is deprecated and will be removed in 3.0. Point your client at %s." % MCP_PATH)
+
+func _warn_legacy_sse() -> void:
+    if not _warned_legacy_sse:
+        _warned_legacy_sse = true
+        push_warning("[MCP HTTP Transport] A client uses the HTTP+SSE transport (GET /sse, POST /message), deprecated since MCP 2025-03-26. It will be removed in 3.0; use Streamable HTTP on %s." % MCP_PATH)
 
 func stop() -> void:
     tcp_server.stop()
@@ -38,7 +67,7 @@ func stop() -> void:
         context.abort()
     open_requests.clear()
     http_sessions.clear()
-    print("[MCP SSE Transport] Stopped.")
+    print("[MCP HTTP Transport] Stopped.")
 
 func poll() -> void:
     # 1. Accept new incoming HTTP connections
@@ -89,9 +118,11 @@ func poll() -> void:
                 continue
                 
             var is_options = (client.method == "OPTIONS")
-            var is_get_sse = (client.method == "GET" and client.path.begins_with("/sse"))
-            var is_post_msg = (client.method == "POST" and (client.path.begins_with("/message") or client.path.begins_with("/sse")))
-            var is_delete = (client.method == "DELETE" and client.path.begins_with("/sse"))
+            var route = _route(client.path)
+            var is_endpoint = route == MCP_PATH or route == DEPRECATED_SSE_PATH
+            var is_get_sse = (client.method == "GET" and is_endpoint)
+            var is_post_msg = (client.method == "POST" and (is_endpoint or route == LEGACY_MESSAGE_PATH))
+            var is_delete = (client.method == "DELETE" and is_endpoint)
             
             if is_options:
                 _send_http_options_response(socket, client)
@@ -103,7 +134,15 @@ func poll() -> void:
             elif not (is_get_sse or is_post_msg or is_delete):
                 _send_simple_response(socket, client, "404 Not Found", "Not Found")
                 continue
-            
+            # The HTTP+SSE transport (a GET that opens a new session) only lives on /sse.
+            if is_get_sse and route == MCP_PATH and _get_session_id(client) == "":
+                _send_simple_response(socket, client, "400 Bad Request", "Missing Mcp-Session-Id")
+                continue
+            if route == DEPRECATED_SSE_PATH:
+                _warn_sse_path()
+            if route == LEGACY_MESSAGE_PATH or (is_get_sse and _get_session_id(client) == ""):
+                _warn_legacy_sse()
+
             # GET and DELETE belong to legacy sessions. POST bodies are checked once read,
             # because stateless (2026-07-28) requests have no session.
             if not is_post_msg and not _check_legacy_session(socket, client):
@@ -205,7 +244,7 @@ func _check_legacy_session(socket: StreamPeerTCP, client: Dictionary) -> bool:
         _send_simple_response(socket, client, "400 Bad Request", "Unsupported MCP-Protocol-Version: " + header_version)
         return false
     var header_session = client.session_id as String
-    var is_streamable = not client.path.begins_with("/message")
+    var is_streamable = _route(client.path) != LEGACY_MESSAGE_PATH
     if is_streamable and header_session != "" and not http_sessions.has(header_session):
         _send_simple_response(socket, client, "404 Not Found", "Session not found")
         return false
@@ -268,7 +307,7 @@ func _handle_http_delete(socket: StreamPeerTCP, client: Dictionary) -> void:
         sse_sessions.erase(session_id)
     session_closed.emit(session_id)
     _send_simple_response(socket, client, "200 OK", "")
-    print("[MCP SSE Transport] Session closed by client: ", session_id)
+    print("[MCP HTTP Transport] Session closed by client: ", session_id)
 
 func _get_session_id(client: Dictionary) -> String:
     var session_id = ""
@@ -315,13 +354,13 @@ func _upgrade_to_sse(client: Dictionary) -> void:
         socket.put_data(endpoint_event.to_utf8_buffer())
         
     sse_sessions[session_id] = socket
-    print("[MCP SSE Transport] Upgraded client connection to HTTP/SSE. Session ID: ", session_id)
+    print("[MCP HTTP Transport] Upgraded client connection to HTTP/SSE. Session ID: ", session_id)
 
 func _handle_http_post_async(client: Dictionary, body_str: String) -> void:
     var socket = client.socket as StreamPeerTCP
     var path = client.path as String
     var session_id = _get_session_id(client)
-    var is_legacy = path.begins_with("/message")
+    var is_legacy = _route(path) == LEGACY_MESSAGE_PATH
     
     var origin = client.get("origin", "*") as String
     if origin == "":
@@ -357,7 +396,7 @@ func _handle_http_post_async(client: Dictionary, body_str: String) -> void:
                     _send_to_sse(session_id, json.get_data())
         )
     else:
-        # Streamable HTTP (unified endpoint POST to /sse)
+        # Streamable HTTP (POST to /mcp, or the deprecated /sse alias)
         var context = RequestContext.new(socket, client.headers, _cors_headers(client))
         var json := JSON.new()
         var body = json.get_data() if json.parse(body_str) == OK else null

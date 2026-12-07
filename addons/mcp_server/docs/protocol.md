@@ -13,11 +13,11 @@ The server is **dual-era**: it serves both protocol generations on the same endp
 | `2025-11-25`, `2025-06-18` | JSON-RPC batches are rejected (removed from the spec). |
 | `2025-03-26`, `2024-11-05` | JSON-RPC batches are accepted. |
 
-The HTTP transport (`/sse`) speaks Streamable HTTP for both eras and the old HTTP+SSE transport:
+The HTTP transport speaks Streamable HTTP on `/mcp` for both eras:
 
-- **Streamable HTTP, `2026-07-28`:** every message is a `POST /sse`. The response is JSON, or an SSE stream when the server sends progress or logs first. Closing that stream cancels the request. `subscriptions/listen` keeps its stream open (with keep-alive comments) for the notifications the client asked for.
-- **Streamable HTTP, sessions:** `POST /sse` (the first `initialize` gets an `Mcp-Session-Id`), `GET /sse` with the session header for a server-to-client stream, and `DELETE /sse` to end the session. Unknown or ended sessions get `404`, which tells clients to initialize again (for example after the game restarts). An unsupported `MCP-Protocol-Version` header gets `400`.
-- **Legacy HTTP+SSE:** `GET /sse` without a session header returns an `endpoint` event, and messages go to `POST /message?sessionId=...`.
+- **Streamable HTTP, `2026-07-28`:** every message is a `POST /mcp`. The response is JSON, or an SSE stream when the server sends progress or logs first. Closing that stream cancels the request. `subscriptions/listen` keeps its stream open (with keep-alive comments) for the notifications the client asked for.
+- **Streamable HTTP, sessions:** `POST /mcp` (the first `initialize` gets an `Mcp-Session-Id`), `GET /mcp` with the session header for a server-to-client stream, and `DELETE /mcp` to end the session. A `GET` without the header gets `400`. Unknown or ended sessions get `404`, which tells clients to initialize again (for example after the game restarts). An unsupported `MCP-Protocol-Version` header gets `400`.
+- **Deprecated, removed in 3.0:** `/sse` still works as an alias of `/mcp`. It is also the only path for the old HTTP+SSE transport (deprecated by MCP 2025-03-26): `GET /sse` without a session header returns an `endpoint` event, and messages go to `POST /message?sessionId=...`. The server logs one warning the first time a client uses either.
 - **WebSocket** (deprecated, not an MCP transport) and WebMCP in web exports use the session-based protocol; stateless requests work there too, except `subscriptions/listen`.
 
 The server supports standard JSON-RPC 2.0 frames:

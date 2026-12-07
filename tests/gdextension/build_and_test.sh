@@ -104,7 +104,7 @@ for _ in $(seq 1 100); do
     sleep 0.2
 done
 
-node tests/gdextension_test.mjs "http://127.0.0.1:$PORT/sse"
+node tests/gdextension_test.mjs "http://127.0.0.1:$PORT/mcp"
 EXIT_CODE=$?
 kill $GODOT_PID 2> /dev/null
 wait $GODOT_PID 2> /dev/null

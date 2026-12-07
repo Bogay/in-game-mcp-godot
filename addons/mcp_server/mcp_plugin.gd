@@ -14,7 +14,7 @@ func _exit_tree() -> void:
     print("[MCP Server Plugin] Unregistered Autoload singleton: ", AUTOLOAD_NAME)
 
 func _add_project_settings() -> void:
-    _add_setting("mcp_server/transport", "SSE", TYPE_STRING, PROPERTY_HINT_ENUM, "SSE,WebSocket")
+    _add_setting("mcp_server/transport", "HTTP", TYPE_STRING, PROPERTY_HINT_ENUM, "HTTP,WebSocket")
     _add_setting("mcp_server/port", 9090, TYPE_INT, PROPERTY_HINT_RANGE, "1,65535")
     _add_setting("mcp_server/bind_address", "127.0.0.1", TYPE_STRING)
     _add_setting("mcp_server/allowed_hosts", PackedStringArray(["localhost", "127.0.0.1", "[::1]", "::1"]), TYPE_PACKED_STRING_ARRAY)

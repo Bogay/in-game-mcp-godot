@@ -69,49 +69,49 @@ echo "Godot servers started on ports 9090 (conformance runner), 9091 (AoE demo),
 
 echo "Running Model Context Protocol conformance tests..."
 # Run the @modelcontextprotocol/conformance server tests
-node node_modules/@modelcontextprotocol/conformance/dist/index.js server --url http://127.0.0.1:9090/sse
+node node_modules/@modelcontextprotocol/conformance/dist/index.js server --url http://127.0.0.1:9090/mcp
 TEST_EXIT_CODE=$?
 
 # Protocol 2026-07-28 (stateless) needs the pre-release conformance suite, installed
 # as the "conformance-next" alias. The same server must pass both protocol eras.
 echo "Running 2026-07-28 conformance tests..."
-node node_modules/conformance-next/dist/index.js server --url http://127.0.0.1:9090/sse --requirements 2026-07-28
+node node_modules/conformance-next/dist/index.js server --url http://127.0.0.1:9090/mcp --requirements 2026-07-28
 MODERN_EXIT_CODE=$?
 # Extension scenarios run one at a time; skills scenarios are not part of --requirements.
 for scenario in sep-2640-skills-enumeration sep-2640-skills-manifest sep-2640-skills-directory; do
-    node node_modules/conformance-next/dist/index.js server --url http://127.0.0.1:9090/sse --scenario "$scenario" || MODERN_EXIT_CODE=1
+    node node_modules/conformance-next/dist/index.js server --url http://127.0.0.1:9090/mcp --scenario "$scenario" || MODERN_EXIT_CODE=1
 done
 
 # Run checks for newer spec features the conformance suite does not cover yet
 echo "Running spec feature checks..."
-node tests/spec_features_test.mjs http://127.0.0.1:9090/sse
+node tests/spec_features_test.mjs http://127.0.0.1:9090/mcp
 FEATURE_EXIT_CODE=$?
 
 echo "Running 2026-07-28 feature checks..."
-node tests/modern_features_test.mjs http://127.0.0.1:9090/sse
+node tests/modern_features_test.mjs http://127.0.0.1:9090/mcp
 MODERN_FEATURE_EXIT_CODE=$?
 
 echo "Running skills checks..."
-node tests/skills_test.mjs http://127.0.0.1:9090/sse
+node tests/skills_test.mjs http://127.0.0.1:9090/mcp
 SKILLS_EXIT_CODE=$?
 
 echo "Running game tool checks..."
-node tests/game_tools_test.mjs http://127.0.0.1:9090/sse
+node tests/game_tools_test.mjs http://127.0.0.1:9090/mcp
 GAME_TOOLS_EXIT_CODE=$?
 
 # Run task checks against the real AoE game simulation
 echo "Running AoE task checks..."
-node tests/aoe_tasks_test.mjs http://127.0.0.1:9091/sse
+node tests/aoe_tasks_test.mjs http://127.0.0.1:9091/mcp
 AOE_EXIT_CODE=$?
 
 # Input requests and waiting for the reader in the visual novel
 echo "Running visual novel input checks..."
-node tests/vn_input_test.mjs http://127.0.0.1:9092/sse
+node tests/vn_input_test.mjs http://127.0.0.1:9092/mcp
 VN_EXIT_CODE=$?
 
 # MCP App resources and the bearer token
 echo "Running MCP App and auth checks..."
-node tests/mcp_app_test.mjs http://127.0.0.1:9093/sse "$APP_TOKEN"
+node tests/mcp_app_test.mjs http://127.0.0.1:9093/mcp "$APP_TOKEN"
 APP_EXIT_CODE=$?
 if grep -q "$APP_TOKEN" godot_app_test_run.log; then
     echo "  ✗ the bearer token appears in godot_app_test_run.log"
@@ -135,7 +135,7 @@ run_godot_script res://tests/godot/qol_unit_test.gd
 QOL_UNIT_EXIT_CODE=$?
 
 echo "Running QoL end-to-end checks..."
-node tests/qol_test.mjs http://127.0.0.1:9096/sse
+node tests/qol_test.mjs http://127.0.0.1:9096/mcp
 QOL_E2E_EXIT_CODE=$?
 
 # C# examples compile against GodotSharp (skipped when dotnet is not installed)

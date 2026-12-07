@@ -4,7 +4,7 @@
 // Usage: node tests/aoe_tasks_test.mjs [url]
 // Expects addons/mcp_server/examples/aoe_demo.tscn to be running (see run_conformance_tests.sh).
 
-const URL_ = process.argv[2] ?? "http://127.0.0.1:9091/sse";
+const URL_ = process.argv[2] ?? "http://127.0.0.1:9091/mcp";
 const VERSION = "2025-11-25";
 const PLAYER = 1;
 let failures = 0;

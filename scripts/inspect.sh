@@ -4,12 +4,12 @@
 #   scripts/inspect.sh [url] [--cli args...]
 # Examples:
 #   scripts/inspect.sh
-#   scripts/inspect.sh http://127.0.0.1:9091/sse
-#   MCP_AUTH_TOKEN=secret scripts/inspect.sh http://127.0.0.1:9093/sse --cli --method tools/list
+#   scripts/inspect.sh http://127.0.0.1:9091/mcp
+#   MCP_AUTH_TOKEN=secret scripts/inspect.sh http://127.0.0.1:9093/mcp --cli --method tools/list
 
 set -euo pipefail
 
-URL="http://127.0.0.1:9090/sse"
+URL="http://127.0.0.1:9090/mcp"
 if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
     URL="$1"
     shift

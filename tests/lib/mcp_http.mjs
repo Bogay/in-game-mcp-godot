@@ -1,7 +1,7 @@
 // Raw Streamable HTTP helpers for 2026-07-28 requests (the SDK does not speak it yet),
 // shared by the test scripts.
 
-export const URL_ = process.argv[2] ?? "http://127.0.0.1:9090/sse";
+export const URL_ = process.argv[2] ?? "http://127.0.0.1:9090/mcp";
 export const VERSION = "2026-07-28";
 export const TASKS = "io.modelcontextprotocol/tasks";
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

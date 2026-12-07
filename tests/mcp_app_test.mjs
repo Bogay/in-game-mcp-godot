@@ -9,7 +9,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-const URL_ = process.argv[2] ?? "http://127.0.0.1:9093/sse";
+const URL_ = process.argv[2] ?? "http://127.0.0.1:9093/mcp";
 const TOKEN = process.argv[3] ?? "test-token";
 let failures = 0;
 

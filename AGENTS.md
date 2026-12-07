@@ -6,7 +6,7 @@ This document defines the architecture, technical stack, file structural guideli
 
 ## 1. Project Overview & Goals
 
-The objective of this project is to build a high-performance, low-latency, and event-driven **Model Context Protocol (MCP)** server natively inside the Godot 4 engine. This server exposes the live game state, scene topology, telemetry, visual widgets, and execution hooks to external LLM clients (such as Claude or Cursor) via local Streamable HTTP (the SSE transport).
+The objective of this project is to build a high-performance, low-latency, and event-driven **Model Context Protocol (MCP)** server natively inside the Godot 4 engine. This server exposes the live game state, scene topology, telemetry, visual widgets, and execution hooks to external LLM clients (such as Claude or Cursor) via local Streamable HTTP on `/mcp`.
 
 ### Core Goals:
 * **Observability:** Allow external AI agents to discover, query, and map the runtime engine state safely without blowing past LLM context boundaries.
@@ -21,7 +21,7 @@ The objective of this project is to build a high-performance, low-latency, and e
 
 * **Game Engine:** Godot 4.x (Standard or .NET/Mono Edition)
 * **Languages:** GDScript 2.0 & C#
-* **Network Transport Layer:** Streamable HTTP (the `SSE` transport, `TCPServer`/HTTP). The raw WebSocket transport (`WebSocketPeer`) is deprecated: it is not an MCP transport. Keep it running for existing projects, but add no new features or fixes to it beyond that; new features only need to work over HTTP (and WebMCP where possible).
+* **Network Transport Layer:** Streamable HTTP on `/mcp` (the `HTTP` transport, `TCPServer`; `SSE` is its old name). The old HTTP+SSE transport and the `/sse` path are deprecated (removed in 3.0): keep them working, but use `/mcp` everywhere else. The raw WebSocket transport (`WebSocketPeer`) is deprecated: it is not an MCP transport. Keep it running for existing projects, but add no new features or fixes to it beyond that; new features only need to work over HTTP (and WebMCP where possible).
 * **Wire Protocol:** JSON-RPC 2.0 compliant payload handling via UTF-8 string/buffer conversions.
 
 ---
@@ -31,7 +31,7 @@ The objective of this project is to build a high-performance, low-latency, and e
 The server utilizes a decoupled architecture routing requests to specialized registries managed by the main Autoload singleton.
 
 ```
-[External AI Client] <--- Standard I/O / Network ---> [Transport Layer (SSE / WS)]
+[External AI Client] <--- Standard I/O / Network ---> [Transport Layer (HTTP / WS)]
                                                              |
                                                              v
                                                  +-----------------------+
@@ -197,7 +197,7 @@ res://
         │   ├── mcp_base_transport.gd      # Abstract base class for server transport
         │   ├── mcp_websocket_transport.gd # WebSocket server transport (deprecated)
         │   ├── mcp_webmcp_bridge.gd       # Web exports: tools for document.modelContext (WebMCP)
-        │   ├── mcp_sse_transport.gd       # SSE / HTTP server transport
+        │   ├── mcp_sse_transport.gd       # Streamable HTTP transport (/mcp; deprecated /sse and HTTP+SSE)
         │   ├── mcp_protocol_handler.gd    # Both protocol eras: handshake, stateless requests, MRTR, tasks, middleware, timeouts
         │   ├── mcp_request_context.gd     # One Streamable HTTP request: headers, response stream, status
         │   ├── mcp_call_context.gd        # MCPCallContext: per-call helpers and shared middleware metadata

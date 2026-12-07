@@ -27,6 +27,10 @@ All notable changes to the In-Game MCP Server addon. The format follows
 
 - The usage guide moved from the README to `addons/mcp_server/docs/` (configuration, tools,
   resources, C# and GDExtension, game-wide tools, skills, protocol, testing). It ships with the addon.
+- The MCP endpoint is now `/mcp` (`http://127.0.0.1:9090/mcp`). `/sse` still works; update
+  your client config to `/mcp`. A `GET /mcp` without `Mcp-Session-Id` gets `400`.
+- The transport setting is now called `HTTP` (`transport = "HTTP"`, `--mcp-transport=HTTP`).
+  `SSE` is accepted as the old name.
 - `register_command_group()` accepts any object with `get_tools()` and an optional `prefix`.
 - Tool and resource hooks that return the wrong type fall back to their defaults with one
   error in the log instead of a script error; a non-Dictionary tool result becomes a tool error.
@@ -36,7 +40,10 @@ All notable changes to the In-Game MCP Server addon. The format follows
 - The WebSocket transport (`transport = "WebSocket"`, `--mcp-transport=WebSocket`). It is
   not an MCP transport (the spec defines stdio and Streamable HTTP), cannot check
   `auth_token`, and logs a warning at start. It still works and will be removed in a
-  future major version; use `SSE` (Streamable HTTP).
+  future major version; use `HTTP` (Streamable HTTP).
+- The `/sse` endpoint path, and the HTTP+SSE transport (`GET /sse` with no session, then
+  `POST /message`) that MCP deprecated in 2025-03-26. Each logs one warning the first time
+  a client uses it. Both will be removed in 3.0; use Streamable HTTP on `/mcp`.
 
 ## [2.0.0] - 2026-12-04
 

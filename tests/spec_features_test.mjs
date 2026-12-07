@@ -10,7 +10,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 
 import { readFileSync } from "node:fs";
 
-const URL_ = process.argv[2] ?? "http://127.0.0.1:9090/sse";
+const URL_ = process.argv[2] ?? "http://127.0.0.1:9090/mcp";
 let failures = 0;
 
 function check(name, cond, detail = "") {
@@ -425,6 +425,42 @@ console.log("Protocol fixes: instructions, logging, requests, templates, complet
 
     streamA.close();
     streamB.close();
+}
+
+// Deprecated routes: /sse stays an alias of /mcp, and the HTTP+SSE transport
+// (GET /sse, POST /message) keeps working there until 3.0.
+{
+    console.log("Deprecated /sse endpoint and HTTP+SSE transport");
+    const sseUrl = new URL("/sse", URL_);
+    const mcpUrl = new URL("/mcp", URL_);
+    const init = {
+        jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "alias-check", version: "1" } },
+    };
+    const aliasRes = await fetch(sseUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+        body: JSON.stringify(init),
+    });
+    const aliasText = await aliasRes.text();
+    check("Streamable HTTP still works on /sse", aliasRes.status === 200 && aliasText.includes("2025-11-25") && aliasRes.headers.get("mcp-session-id"),
+        `${aliasRes.status} ${aliasText.slice(0, 120)}`);
+
+    const noSession = await fetch(mcpUrl, { headers: { Accept: "text/event-stream" } });
+    await noSession.body?.cancel();
+    check("GET /mcp without a session is 400 (HTTP+SSE only lives on /sse)", noSession.status === 400, `${noSession.status}`);
+
+    const { SSEClientTransport } = await import("@modelcontextprotocol/sdk/client/sse.js");
+    const legacy = new Client({ name: "legacy-sse-check", version: "1" });
+    try {
+        await legacy.connect(new SSEClientTransport(sseUrl));
+        const listed = await legacy.listTools();
+        check("HTTP+SSE client lists tools on /sse", listed.tools.length > 0, `${listed.tools.length} tools`);
+    } catch (e) {
+        check("HTTP+SSE client lists tools on /sse", false, String(e));
+    } finally {
+        await legacy.close().catch(() => {});
+    }
 }
 
 console.log(failures === 0 ? "\nAll spec feature checks passed." : `\n${failures} check(s) failed.`);

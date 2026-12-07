@@ -6,7 +6,7 @@ How the server reads its settings, and every option it accepts.
 Server settings are evaluated in the following order of precedence (highest to lowest):
 
 1. **Command-Line Arguments:**
-   - `--mcp-transport=SSE` (default; `WebSocket` is deprecated and logs a warning)
+   - `--mcp-transport=HTTP` (default; `SSE` is the old name for it; `WebSocket` is deprecated and logs a warning)
    - `--mcp-port=9090`
    - `--mcp-bind-address=127.0.0.1`
    - `--mcp-allowed-hosts=localhost,127.0.0.1`

@@ -1,6 +1,6 @@
 # Godot In-Game Model Context Protocol (MCP) Server
 
-A native, high-performance, and event-driven **Model Context Protocol (MCP)** server built inside the Godot 4 engine. This addon exposes the live game state, scene topology, telemetry, visual widgets, and execution hooks to external LLM clients (such as Claude Desktop, Cursor, or custom agents) over Streamable HTTP (the `/sse` endpoint).
+A native, high-performance, and event-driven **Model Context Protocol (MCP)** server built inside the Godot 4 engine. This addon exposes the live game state, scene topology, telemetry, visual widgets, and execution hooks to external LLM clients (such as Claude Desktop, Cursor, or custom agents) over Streamable HTTP on `/mcp`.
 
 This project is inspired by [InGameMCP](https://github.com/yayapipi/InGameMCP), a Unity in-game MCP server.
 
@@ -14,7 +14,7 @@ This project is inspired by [InGameMCP](https://github.com/yayapipi/InGameMCP), 
 - **Game events:** the **events extension** (`events/list`, `events/poll`, `events/stream`) delivers game events with filters and resumable cursors; older clients read the same events with the `poll_game_events` tool.
 - **Less boilerplate:** `register_method()` builds the JSON Schema from a GDScript method signature and checks arguments, `MCPResult` builds results, and `MCPCallContext` wraps logs, progress and input requests. Also middleware, timeouts, tags, a read-only spectator mode, owner-based unregistration, folder registration and an optional in-game activity overlay.
 - **GDExtension (Rust, C++) tools:** the registries call tools, resources and command groups by method name only, so a godot-rust or godot-cpp class works like a GDScript or C# one. A Rust example crate is included.
-- **Streamable HTTP Transport:** The `SSE` transport serves MCP's Streamable HTTP (plus the older HTTP+SSE endpoints) on `/sse`. A raw **WebSocket** transport still exists but is deprecated: it is not an MCP transport and will be removed in a future major version.
+- **Streamable HTTP Transport:** The `HTTP` transport serves MCP's Streamable HTTP on `/mcp`. The `/sse` path and the old HTTP+SSE transport still work but are deprecated (removed in 3.0). A raw **WebSocket** transport still exists but is deprecated: it is not an MCP transport and will be removed in a future major version.
 - **Dynamic Tool Registry (`notifications/tools/list_changed`):** Fully supports runtime changes to capabilities. Instantly alerts external clients of tool additions or removals to trigger real-time rediscovery.
 - **MCP Resources System:** Expose live game variables, configuration sheets, or telemetry via [mcp_resource.gd](addons/mcp_server/core/mcp_resource.gd). Automatically triggers `notifications/resources/list_changed` notifications.
 - **Interactive MCP Apps (Visual Telemetry):** Expose interactive HTML/CSS/JS panels (with profile `text/html;profile=mcp-app`). Allows bidirectional tool invocations using parent-window `postMessage` communication.
@@ -114,7 +114,7 @@ func heal_player(amount: int = 10) -> String:
     return "Healed %d HP." % amount
 ```
 
-Run the game, then point your MCP client at `http://127.0.0.1:9090/sse`, for example `claude mcp add --transport http godot-mcp http://127.0.0.1:9090/sse`.
+Run the game, then point your MCP client at `http://127.0.0.1:9090/mcp`, for example `claude mcp add --transport http godot-mcp http://127.0.0.1:9090/mcp`.
 
 ---
 
