@@ -12,7 +12,6 @@
 /run_conformance_tests.sh export-ignore
 /scripts             export-ignore
 /tests               export-ignore
-/workshop            export-ignore
 
 # Keep shell scripts runnable when checked out on Windows.
 *.sh text eol=lf
